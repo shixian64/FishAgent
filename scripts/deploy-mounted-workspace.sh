@@ -31,6 +31,9 @@ done
 for sub in node_modules apps/web/node_modules apps/api/node_modules; do
   if [[ -d "$live/$sub" ]]; then cp -a --reflink=auto "$live/$sub" "$stage/$sub"; fi
 done
+# Nginx reads its bind mount as a non-root user; prepare the marker before downtime.
+printf '%s\n' "$RELEASE_SHA" > "$stage/apps/web/dist/release-sha.txt"
+chmod 0644 "$stage/apps/web/dist/release-sha.txt"
 backup=$(mktemp -d "$ops/release-backup-XXXXXXXX"); echo "backup=$backup"
 swapped=0; stopped=0
 restore() {
@@ -73,7 +76,6 @@ for ((i=0;i<45;i++)); do
 done
 (( ready )) && probe "$PUBLIC_BASE_URL/readyz" || exit 1
 "${dc[@]}" up -d --no-deps --no-build --pull never --force-recreate web
-echo "$RELEASE_SHA" > "$live/apps/web/dist/release-sha.txt"
 for ((i=0;i<25;i++)); do
   if [[ "$(curl --connect-timeout 4 --max-time 10 -fsS "$PUBLIC_BASE_URL/release-sha.txt?release=$RELEASE_SHA")" == "$RELEASE_SHA" ]]; then break; fi
   sleep 2
