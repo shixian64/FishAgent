@@ -241,7 +241,7 @@ export class XianyuQrLoginAdapter {
   }
 
   private async getMh5Token(session: InternalSession): Promise<void> {
-    const response = await this.request(API_H5TK, { method: 'GET', headers: passportHeaders() });
+    const response = await this.request(API_H5TK, { method: 'GET', headers: passportHeaders() }, true);
     absorbSetCookies(session.jar, API_H5TK, response.headers);
     const data = '{"bizScene":"home"}';
     const timestamp = String(Date.now());
@@ -351,11 +351,18 @@ export class XianyuQrLoginAdapter {
     if (this.onStatus) await this.onStatus({ ...this.toPublic(session), adminId: session.adminId });
   }
 
-  private async request(url: string, init: RequestInit): Promise<Response> {
+  private async request(url: string, init: RequestInit, retryInitialConnect = false): Promise<Response> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const response = await fetch(url, { ...init, redirect: init.redirect ?? 'follow', signal: controller.signal });
+      const send = () => fetch(url, { ...init, redirect: init.redirect ?? 'follow', signal: controller.signal });
+      let response: Response;
+      try { response = await send(); } catch (error) {
+        const code = (error as { cause?: { code?: string } } | null)?.cause?.code;
+        if (!retryInitialConnect || controller.signal.aborted || code !== 'UND_ERR_CONNECT_TIMEOUT') throw error;
+        // The anonymous token bootstrap GET never connected. Share the original deadline.
+        response = await send();
+      }
       if (!response.ok && response.status >= 500) throw new Error(`HTTP_${response.status}`);
       return response;
     } finally { clearTimeout(timeout); }

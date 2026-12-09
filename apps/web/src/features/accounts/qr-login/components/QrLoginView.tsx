@@ -4,12 +4,14 @@ import { VerificationQrPanel } from '../../../verification/VerificationProvider'
 interface QrLoginViewProps {
   model: QrLoginModel;
   onCancel?: () => void;
+  onRetry?: () => void;
 }
 
-export function QrLoginView({ model, onCancel }: QrLoginViewProps) {
+export function QrLoginView({ model, onCancel, onRetry }: QrLoginViewProps) {
   const session = model.session;
   if (session?.verificationPresentation === 'remote' && session.status === 'verification_required') return <div className="qr-login-view">
     <VerificationQrPanel loginSessionId={session.qrSessionId} />
+    {!session.verificationSessionId && session.errorCode && session.errorCode !== 'VERIFICATION_REQUIRED' && <div className="qr-login-error" role="alert"><span>本次验证画面未能建立。不会在你的电脑上弹出浏览器窗口。</span>{onRetry && <button type="button" className="btn" onClick={onRetry}>重新生成二维码</button>}</div>}
     <p>收起此窗口后登录仍会在后台继续。</p>
     {onCancel && <button className="btn danger" type="button" onClick={onCancel}>取消此次登录</button>}
   </div>;
@@ -29,13 +31,13 @@ export function QrLoginView({ model, onCancel }: QrLoginViewProps) {
         <span className="qr-login-expiry">{session ? (terminal ? '' : `二维码有效期 ${formatQrExpiry(secondsUntilQrExpiry(session.expiresAt))}`) : '二维码有效期 00:00'}</span>
       </div>
       {!session && (model.phase === 'creating' || model.phase === 'idle') && <div className="qr-login-code qr-login-code-loading" role="status" aria-live="polite"><div className="qr-login-loading-content"><span className="qr-login-spinner" aria-hidden="true"/><strong>{model.phase === 'creating' ? '正在生成二维码' : '准备二维码登录'}</strong><span>{model.phase === 'creating' ? '正在创建账号登录会话，请稍候。' : '二维码会在弹窗打开后自动生成。'}</span></div></div>}
-      {!session && model.phase === 'failed' && <div className="qr-login-code qr-login-code-loading"><div className="qr-login-loading-content"><strong>二维码暂不可用</strong><span>请关闭弹窗后重新打开以重试。</span></div></div>}
+      {!session && model.phase === 'failed' && <div className="qr-login-code qr-login-code-loading"><div className="qr-login-loading-content"><strong>二维码暂不可用</strong><span>暂时未能获取闲鱼登录二维码。</span>{onRetry && model.error?.retryable !== false && <button type="button" className="btn" onClick={onRetry}>重新生成二维码</button>}</div></div>}
       {session && <>
         <div className="qr-login-code">
           {session.qrImageDataUrl ? <><img src={session.qrImageDataUrl} alt="闲鱼二维码登录"/><span className="qr-login-help">打开闲鱼 App → 扫一扫</span><span className="qr-login-note">请勿截屏或转发二维码</span></> : <div className="qr-login-placeholder"><strong>二维码暂不可用</strong><span>请关闭弹窗后重新打开。</span></div>}
         </div>
         {session.verificationUrl && <a className="qr-login-link" href={session.verificationUrl} target="_blank" rel="noreferrer">在新窗口打开验证链接</a>}
-        {session.status === 'verification_required' && <div className="qr-login-error" role="alert"><strong>需要完成人工验证</strong><span>{session.verificationAutoLaunch ? '验证页已由浏览器打开，请完成页面上的验证；完成后系统会自动继续登录。' : '闲鱼已要求额外验证。请打开验证链接完成验证后再重试，系统不会伪造登录成功。'}</span></div>}
+        {session.status === 'verification_required' && <div className="qr-login-error" role="alert"><strong>需要完成人工验证</strong><span>{session.verificationAutoLaunch ? '验证由服务器上的浏览器处理，不会在你的电脑上弹出窗口。如上方有验证链接，请点击后按页面提示操作。' : '闲鱼已要求额外验证。请打开验证链接完成验证后再重试，系统不会伪造登录成功。'}</span></div>}
         {session.status === 'succeeded' && <div className="qr-login-success" role="status"><strong>登录成功</strong><span>登录态已校验，聊天连接状态请查看账号列表。</span></div>}
       </>}
     </div>

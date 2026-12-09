@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+if [[ "${DEPLOY_LAYOUT:-}" == mounted-workspace ]]; then
+  exec bash "$(dirname "$0")/deploy-mounted-workspace.sh" "$@"
+fi
 
 APP_DIR="${APP_DIR:-/home/ubuntu/xianyu-agent-prod}"
 COMPOSE_FILE="${COMPOSE_FILE:-compose.prod.yml}"
