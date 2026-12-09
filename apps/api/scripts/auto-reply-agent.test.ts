@@ -835,7 +835,21 @@ test('tool read errors stop generation before a synthesized reply', async () => 
   assert.equal(calls, 1);
 });
 
-test('agent fails safely when loop limit is reached', async () => {
+test('agent reserves a final decision turn within the existing budget', async () => {
+  let calls = 0;
+  const client: ModelClient = { supportsStructuredOutput: true, complete: async request => {
+    calls++;
+    if (calls === 1) return { content: '', model: 'test', toolCalls: [{ id: 'lookup', type: 'function', function: { name: 'get_product_info', arguments: '{}' } }] };
+    assert.equal(request.toolChoice, 'none'); assert.deepEqual(request.tools, []);
+    return { model: 'test', content: replyPayload('请确认您要咨询的型号。') };
+  } };
+  const agent = new ToolCallingAutoReplyAgent({ getAutoReplyProduct: async () => undefined } as unknown as Store, client, resolveAutoReplyAgentConfig({ AUTO_REPLY_AGENT_MAX_LOOPS: '2' }));
+  const reply = await agent.generate({ adminId: 'admin-1', context: context(), classification });
+  assert.equal(typeof reply === 'object' && reply.text, '请确认您要咨询的型号。');
+  assert.equal(calls, 2);
+});
+
+test('agent hands off if a model ignores the final decision round', async () => {
   let calls = 0;
   const client: ModelClient = { supportsStructuredOutput: true, complete: async () => { calls += 1; return { content: '', model: 'test', toolCalls: [{ id: `tool-${calls}`, type: 'function', function: { name: 'get_product_info', arguments: JSON.stringify({ productRef: `item-${calls}` }) } }] }; } };
   const product = { id: 'product-1', accountId: 'account-1', externalProductRef: 'item-1', title: '资料包', status: 'published', updatedAt: '2026-09-21T00:00:00.000Z' };
@@ -843,7 +857,7 @@ test('agent fails safely when loop limit is reached', async () => {
   const config = resolveAutoReplyAgentConfig({ AUTO_REPLY_AGENT_MAX_LOOPS: '2' });
   const traces: AutoReplyAgentTrace[] = [];
   const agent = new ToolCallingAutoReplyAgent(store, client, config, { onTrace: (trace) => { traces.push(trace); } });
-  await assert.rejects(() => agent.generate({ adminId: 'admin-1', context: context(), classification }), /AGENT_MAX_LOOPS/);
+  await assert.rejects(() => agent.generate({ adminId: 'admin-1', context: context(), classification }), { code: 'AGENT_HANDOFF' });
   assert.equal(calls, 2);
   assert.deepEqual(traces, []);
 });

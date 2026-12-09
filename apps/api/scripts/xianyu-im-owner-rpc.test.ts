@@ -44,6 +44,17 @@ test('AI send purpose and policy rejection survive owner RPC while manual sendin
   } finally { await h.close(); }
 });
 
+test('signed AI owner RPC forwards the product identity and policy failure', async () => {
+  const h = await harness({ sendAutoReplyText: async (_admin, _account, _chat, _text, _request, _trace, product, previous) => {
+    assert.equal(product, 'muted-item');
+    assert.equal(previous, 'previous-conversation-item');
+    throw new ServiceError(409, 'PRODUCT_AUTO_REPLY_DISABLED', 'AI replies to this product are disabled');
+  } });
+  try {
+    await assert.rejects(h.client.call('sendAutoReplyText', [...h.args, 'muted-item', 'previous-conversation-item']), { code: 'PRODUCT_AUTO_REPLY_DISABLED' });
+  } finally { await h.close(); }
+});
+
 test('RPC rejects the development encryption fallback when no separate secret is configured', () => {
   const config = loadConfig({ NODE_ENV: 'test', ALLOW_IN_MEMORY: 'true' });
   assert.equal(config.imOwnerSecret, undefined);

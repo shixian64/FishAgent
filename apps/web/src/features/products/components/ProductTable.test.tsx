@@ -23,6 +23,17 @@ const product: ProductVM = {
 const productWithKnowledgeBase: ProductVM = { ...product, knowledgeBase: '支持数字资料交付；付款后发送下载说明。' };
 
 describe('ProductTable', () => {
+  it('renders switches with the persisted per-product permission, defaulting legacy items to on', () => {
+    const html = renderToStaticMarkup(createElement(ProductTable, {
+      products: [product, { ...product, id: 'personal', title: '闲置物品', autoReplyEnabled: false }],
+      page: 1, totalPages: 1, total: 2, sortBy: 'xianyuOrder', sortOrder: 'asc',
+      onSortChange: vi.fn(), onPageChange: vi.fn(), onOpen: vi.fn(), onOpenXianyuDetail: vi.fn(), onOpenKnowledgeBase: vi.fn(), onSetAutoReply: vi.fn(),
+    }));
+    expect(html).toContain('role="switch" aria-checked="true" aria-label="允许「测试商品」自动回复"');
+    expect(html).toContain('role="switch" aria-checked="false" aria-label="允许「闲置物品」自动回复"');
+    expect(html).toContain('不影响自动发货');
+  });
+
   it('places detail before automation and keeps an explicit action gap', () => {
     const html = renderToStaticMarkup(createElement(ProductTable, {
       products: [product],

@@ -165,6 +165,15 @@ async function run() {
   if (await evaluate(cdp, 'document.querySelectorAll(".products-kpis").length !== 0')) throw new Error('product KPI cards should be removed');
   if (await evaluate(cdp, 'document.querySelector("[data-testid=products-total]") !== null')) throw new Error('redundant toolbar total should be removed');
   await waitFor(async () => String(await evaluate(cdp, 'document.body.innerText')).includes('Chrome E2E 商品'), 'product row');
+  // Toggle a single product and verify real API/store state before reloading the page.
+  const replySwitch = `document.querySelector('[data-testid="product-auto-reply-${localProduct.id}"]')`;
+  await evaluate(cdp, `${replySwitch}.click()`);
+  await waitFor(async () => (await apiRuntime.store.getProduct(adminId, localProduct.id))?.autoReplyEnabled === false, 'product reply preference persisted');
+  if ((await apiRuntime.store.getProduct(adminId, emptyKnowledgeBaseProduct.id))?.autoReplyEnabled !== true) throw new Error('sibling product reply preference changed');
+  await cdp.send('Page.reload', { ignoreCache: true });
+  await waitFor(async () => await evaluate(cdp, `${replySwitch}?.getAttribute('aria-checked')`) === 'false', 'disabled reply preference visible after reload');
+  await evaluate(cdp, `${replySwitch}.click()`);
+  await waitFor(async () => await evaluate(cdp, `${replySwitch}?.getAttribute('aria-checked')`) === 'true', 'reply preference re-enabled');
   const tableTypography = await evaluate(cdp, '(() => { const size = (selector) => { const node = document.querySelector(selector); return node ? getComputedStyle(node).fontSize : null; }; return { row: size(".products-row:not(.products-head)"), head: size(".products-head"), title: size(".products-title strong"), titleMeta: size(".products-title small"), coupons: size(".products-coupons"), knowledgeBase: size(".products-knowledge-base"), meta: size(".products-meta"), pagination: size(".products-pagination"), pageButton: size(".products-page-button") }; })()');
   const expectedTypography = { row: '14px', head: '13px', title: '14px', titleMeta: '12px', coupons: '14px', knowledgeBase: '14px', meta: '12px', pagination: '12px', pageButton: '13px' };
   if (JSON.stringify(tableTypography) !== JSON.stringify(expectedTypography)) throw new Error(`product table typography mismatch: ${JSON.stringify(tableTypography)}`);

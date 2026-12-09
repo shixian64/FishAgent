@@ -1,0 +1,28 @@
+name: Package server release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Package compiled assets without configuration or dependencies
+        run: |
+          echo "$GITHUB_SHA" > .release-sha
+          tar -czf dist.tgz .release-sha apps/api/dist apps/web/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ github.sha }}
+          path: dist.tgz
+          retention-days: 7

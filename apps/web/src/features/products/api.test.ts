@@ -99,6 +99,33 @@ describe('products canonical API adapter', () => {
     expect(calls[1]?.headers?.get('If-Match-Version')).toBe('1');
   });
 
+  it('writes the reply permission only for this product with an explicit value and version precondition', async () => {
+    let request: { path: string; body?: unknown; headers: Headers } | undefined;
+    const api = createProductsApi({
+      async get<T>(): Promise<T> { throw new Error('unexpected GET'); },
+      async patch<T>(path: string, body?: unknown, init?: RequestInit) {
+        request = { path, body, headers: new Headers(init?.headers) };
+        return { success: true, data: { id: 'p/1', accountId: 'a', title: '闲置物品', status: 'published', autoReplyEnabled: false, configVersion: 4 } } as T;
+      },
+    });
+    const saved = await api.setAutoReplyEnabled('p/1', { accountId: 'a', enabled: false, configVersion: 3, idempotencyKey: 'reply-1' });
+    expect(request).toMatchObject({ path: '/api/v1/products/p%2F1', body: { accountId: 'a', autoReplyEnabled: false } });
+    expect(request?.headers.get('Idempotency-Key')).toBe('reply-1');
+    expect(request?.headers.get('If-Match-Version')).toBe('3');
+    expect(saved).toMatchObject({ autoReplyEnabled: false, configVersion: 4 });
+  });
+
+  it('keeps mock reply preferences isolated and rejects stale changes', async () => {
+    const api = createMockProductsApi();
+    const before = await api.getDetail('product-001');
+    const change = { accountId: before.accountId, configVersion: before.configVersion, enabled: false };
+    await expect(api.setAutoReplyEnabled(before.id, { ...change, accountId: 'other' })).rejects.toMatchObject({ status: 403 });
+    await api.setAutoReplyEnabled(before.id, change);
+    await expect(api.setAutoReplyEnabled(before.id, { ...change, enabled: true })).rejects.toMatchObject({ status: 409 });
+    expect(await api.getDetail(before.id)).toMatchObject({ autoReplyEnabled: false, title: before.title });
+    expect((await api.getDetail('product-002')).autoReplyEnabled).not.toBe(false);
+  });
+
   it('persists a product-scoped knowledge base with account and version headers', async () => {
     let request: { path: string; body?: unknown; headers?: Headers } | undefined;
     const api = createProductsApi({
@@ -234,4 +261,15 @@ describe('products canonical API adapter', () => {
     const detail = await api.getXianyuDetail('product-2');
     expect(detail).toMatchObject({ productId: 'product-2', itemId: 'item-2', title: '已保存商品', browseCount: 18, wantCount: 2, detailSyncedAt: '2026-09-22T02:00:00.000Z', images: [{ storageKey: 'products/2/hero.webp', url: 'https://cdn.example/hero.webp', width: 800, height: 600 }] });
   });
+});
+
+it('forwards the server continuation token verbatim', async () => {
+  let body: unknown;
+  const api = createProductsApi({ async get() { throw Error('unexpected GET'); }, async post<T>(_path: string, data?: unknown) {
+    body = data;
+    return { success: true, data: { items: [], hasMore: true, nextCursor: 'token-2', unchangedCount: 3 } } as T;
+  } });
+  const result = await api.syncFromXianyu('account', { cursor: 'token-1' });
+  expect(body).toMatchObject({ accountId: 'account', cursor: 'token-1' });
+  expect(result).toMatchObject({ nextCursor: 'token-2', unchangedCount: 3 });
 });

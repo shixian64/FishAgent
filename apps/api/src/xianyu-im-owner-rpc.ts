@@ -95,7 +95,9 @@ export class XianyuImOwnerServer {
       this.nonces.set(nonce, Date.now() + AUTH_WINDOW_MS * 2);
       const input = JSON.parse(body) as { method: Method; args: unknown[] };
       if (!METHODS.includes(input.method) || !Array.isArray(input.args) || input.args.length < 2
-        || input.args.length > 6 || input.args.slice(0, 2).some(value => typeof value !== 'string' || !value || value.length > 128)) {
+        || input.args.length > (input.method === 'sendAutoReplyText' ? 8 : 6)
+        || input.args.slice(6).some(value => value !== null && (typeof value !== 'string' || value.length > 512))
+        || input.args.slice(0, 2).some(value => typeof value !== 'string' || !value || value.length > 128)) {
         throw new ServiceError(400, 'IM_OWNER_REQUEST_INVALID', 'Invalid IM operation');
       }
       // JSON arrays encode omitted optional parameters as null. Restore their

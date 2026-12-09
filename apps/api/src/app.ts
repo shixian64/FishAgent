@@ -1,3 +1,4 @@
+import { listingDescriptionProduct, readListingDescription, saveDescriptionDraft } from './listing-description.js';
 import { isRoutineAudit } from './record-retention-policy.js';
 import { VerificationRuntime, type VerificationRuntimeOptions } from './verification-runtime.js';
 import { accountOverviews } from './account-overview.js';
@@ -367,7 +368,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
     },
     sender: new ReliableExternalAutoReplySender(store, messages, async (input) => {
       if (!xianyuIm) throw new Error('XIANYU_IM_NOT_READY');
-      return xianyuIm.sendAutoReplyText(input.adminId, input.accountId, input.conversation.id, input.text, input.requestId, input.traceId);
+      return xianyuIm.sendAutoReplyText(input.adminId, input.accountId, input.conversation.id, input.text, input.requestId, input.traceId, input.inboundProductRef ?? input.productRef, input.conversation.itemRef);
     }),
     repairRuntime: autoReplyRepair,
     requireRepairRuntime: true,
@@ -1644,6 +1645,16 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     return undefined;
   }
 
+  const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read))?$/);
+  if (descriptionMatch && (ctx.method === 'GET' && !descriptionMatch[2] || ctx.method === 'POST')) {
+    response.setHeader('Cache-Control','private, no-store');
+    const adminId = authContext.admin.id;
+    const p = await listingDescriptionProduct(runtime.store, adminId, decodeURIComponent(descriptionMatch[1]));
+    if (ctx.method === 'GET') return success(ctx, { itemId: p.externalProductRef, draft: await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef) ?? null });
+    return mutation(runtime, ctx, authContext, p.accountId, async () => success(ctx, descriptionMatch[2]
+      ? await readListingDescription(runtime.store, runtime.xianyu, adminId, p)
+      : await saveDescriptionDraft(runtime.store, adminId, p, ctx.body)));
+  }
   const productDetailMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/(?:xianyu-detail|detail)(?:\/refresh)?$/);
   if (productDetailMatch && (ctx.method === 'GET' || ctx.method === 'POST')) {
     const productId = decodeURIComponent(productDetailMatch[1]);
@@ -1745,7 +1756,7 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     const accountId = optionalString(ctx.body.accountId);
     return mutation(runtime, ctx, authContext, accountId, async () => {
       if (!accountId) throw new ServiceError(422, 'VALIDATION_FAILED', 'accountId is required');
-      const result = await productSync.sync({ adminId: authContext.admin.id, accountId, pageSize: ctx.body.pageSize, maxPages: ctx.body.maxPages, requestId: ctx.requestId, traceId: ctx.traceId });
+      const result = await productSync.sync({ adminId: authContext.admin.id, accountId, cursor: ctx.body.cursor, pageSize: ctx.body.pageSize, maxPages: ctx.body.maxPages, requestId: ctx.requestId, traceId: ctx.traceId });
       return success(ctx, { ...result, items: result.items.map(toProductView) });
     });
   }

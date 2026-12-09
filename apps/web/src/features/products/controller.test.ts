@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { toProductsLoadError, toProductsMutationError } from './controller';
+import { mergeProductRows, describeProductSync, toProductsLoadError, toProductsMutationError } from './controller';
+
+it('reports pull counts and flags partial syncs without implying writeback', () => {
+  const counts = { createdCount: 1, updatedCount: 2, skippedLocalDraftCount: 3, hasMore: false };
+  expect(describeProductSync(counts)).toBe('已从闲鱼拉取：新增 1 件，更新 2 件，跳过本地草稿 3 件。');
+  expect(describeProductSync({ ...counts, hasMore: true })).toContain('尚有商品未拉取');
+});
+
+it('keeps acknowledged writes when an older GET finishes later without leaking other pages', () => {
+  const row = (id: string, configVersion: number, enabled = true) => ({ id, configVersion, enabled });
+  const saved = row('a', 3, false);
+  expect(mergeProductRows([row('b', 1), row('a', 2)], [saved, row('x', 4)]))
+    .toEqual([row('b', 1), saved]);
+  expect(mergeProductRows([row('a', 4)], [saved])).toEqual([row('a', 4)]);
+});
 
 describe('products controller error boundary', () => {
   it('maps permission failures to a non-retryable forbidden state', () => {

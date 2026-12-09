@@ -8,6 +8,7 @@ const migrationsDir = fileURLToPath(new URL('../migrations/', import.meta.url));
 const files = (await readdir(migrationsDir)).filter((file) => file.endsWith('.sql')).sort();
 const pool = new pg.Pool({ connectionString: databaseUrl });
 const onlineIndexes = {
+  '082_message_created_event_lookup.sql': ['messages', 'message_created_event_lookup_idx'],
   '051_auto_reply_quarantine_retention.sql': ['messages', 'auto_reply_inbound_quarantine_created_idx'],
   '072_audit_retention_index.sql': ['observability', 'audit_events_created_idx'],
   '073_audit_dedupe_index.sql': ['observability', 'audit_events_dedupe_idx'],

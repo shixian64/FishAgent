@@ -160,7 +160,11 @@ export class ToolCallingAutoReplyAgent implements AutoReplyGenerator {
 
     for (let loop = 1; loop <= config.maxLoops; loop += 1) {
       trace.loops = loop;
-      const tools = buildModelTools(config, input.classification, trace, this.client.supportsWebSearch !== false);
+      // Reserve the final round for a decision, not a tool call whose results cannot be used.
+      const finalRound = loop > 1 && loop === config.maxLoops;
+      if (finalRound) messages.push({ role: 'system', content: '本轮不能再调用工具。仅使用已核实的信息作出最终决定；回答需要的商品或订单事实不完整时返回 handoff，不要猜测。' });
+      const toolChoice = finalRound ? 'none' : 'auto';
+      const tools = finalRound ? [] : buildModelTools(config, input.classification, trace, this.client.supportsWebSearch !== false);
       const modelStartedAt = Date.now();
       await observe(input.observe, {
         eventType: 'agent.model.started',
@@ -174,13 +178,13 @@ export class ToolCallingAutoReplyAgent implements AutoReplyGenerator {
         traceId: input.traceId,
         runId: input.runId,
         buyer: buyerIdentity(input.context),
-        payload: { loop, messages, tools, toolChoice: 'auto' },
+        payload: { loop, messages, tools, toolChoice },
       });
       try {
         result = await completeBufferedModel(this.client, {
           messages,
           tools,
-          toolChoice: 'auto',
+          toolChoice,
           structuredOutput: AUTO_REPLY_STRUCTURED_OUTPUT,
           validateFinalOutput: (candidate) => {
             if ((candidate.toolCalls?.length ?? 0) > 0) return;
@@ -242,6 +246,7 @@ export class ToolCallingAutoReplyAgent implements AutoReplyGenerator {
         durationMs: Date.now() - modelStartedAt,
       });
       if (toolCalls.length > 0) {
+        if (loop === config.maxLoops) throw new AutoReplyAgentHandoffError('已达查询轮次上限，需人工确认');
         messages.push({ role: 'assistant', content: result.content ?? '', toolCalls });
         for (const call of toolCalls) {
           if (trace.toolCalls >= config.maxToolCalls) throw new AutoReplyAgentError('AGENT_TOOL_CALL_LIMIT');

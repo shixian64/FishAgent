@@ -143,6 +143,13 @@ describe('accounts canonical API adapter', () => {
     expect(calls[1]?.path).toBe('/api/v1/auth/qr-sessions/qr-session-1');
   });
 
+  it('maps the API remote verification flag to the in-page QR verification panel', async () => {
+    const api = createAccountsApi({ async get<T>() { return { success: true, data: { id:'remote-test', status:'verification_required', verificationRemote:true, verificationAutoLaunch:true, expiresAt:'2030-01-01T00:00:00Z' } } as T; } });
+    const session = await api.getQrSession('', 'remote-test');
+    expect(session.verificationPresentation).toBe('remote');
+    expect(session.qrSessionId).toBe('remote-test');
+  });
+
   it('preserves verification_required instead of showing a QR login failure', async () => {
     const api = createAccountsApi({
       async get<T>() {

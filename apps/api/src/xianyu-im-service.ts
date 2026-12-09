@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { PRODUCT_AUTO_REPLY_DISABLED, isReplyDisabledForProduct } from './auto-reply-product-gate.js';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
 import type { AccountRecord, AccountVerificationRisk, ConversationRecord, CredentialRecord, InboundInboxRecord, Store } from './domain.js';
 import { ServiceError } from './services.js';
@@ -138,6 +139,7 @@ export class XianyuImService {
         bodyType: classified.bodyType,
         bodyText: parsed.bodyText,
         bodyRef: parsed.bodyRef,
+        productRef: parsed.itemRef ?? conversation.itemRef,
         externalMessageRef: parsed.externalMessageRef,
         externalMessageRefAliases: parsed.externalMessageRefAliases,
         source: parsed.direction === 'outbound' ? 'human' : 'system',
@@ -176,9 +178,9 @@ export class XianyuImService {
     return this.withSendLock(accountId, conversationId, () => this.sendExternalTextLocked(adminId, accountId, conversationId, text, requestId, traceId));
   }
 
-  async sendAutoReplyText(adminId: string, accountId: string, conversationId: string, text: string, requestId: string, traceId: string): Promise<{ externalMessageRef?: string }> {
-    if (this.ownerClient) return this.ownerClient.call('sendAutoReplyText', [adminId, accountId, conversationId, text, requestId, traceId]);
-    return this.withSendLock(accountId, conversationId, () => this.sendExternalTextLocked(adminId, accountId, conversationId, text, requestId, traceId, true));
+  async sendAutoReplyText(adminId: string, accountId: string, conversationId: string, text: string, requestId: string, traceId: string, inboundProductRef?: string, originalConversationItem?: string): Promise<{ externalMessageRef?: string }> {
+    if (this.ownerClient) return this.ownerClient.call('sendAutoReplyText', [adminId, accountId, conversationId, text, requestId, traceId, inboundProductRef, originalConversationItem]);
+    return this.withSendLock(accountId, conversationId, () => this.sendExternalTextLocked(adminId, accountId, conversationId, text, requestId, traceId, true, inboundProductRef, originalConversationItem));
   }
 
   private async withSendLock<T>(accountId: string, conversationId: string, work: () => Promise<T>): Promise<T> {
@@ -192,21 +194,25 @@ export class XianyuImService {
     }
   }
 
-  private async sendExternalTextLocked(adminId: string, accountId: string, conversationId: string, text: string, requestId: string, traceId: string, autoReply = false): Promise<{ externalMessageRef?: string }> {
+  private async sendExternalTextLocked(adminId: string, accountId: string, conversationId: string, text: string, requestId: string, traceId: string, autoReply = false, inboundProductRef?: string, originalConversationItem?: string): Promise<{ externalMessageRef?: string }> {
     const normalizedText = text.trim();
     if (!normalizedText) throw new ServiceError(422, 'VALIDATION_FAILED', 'text is required');
     const conversation = await prepareImSend(() => this.getConversation(adminId, accountId, conversationId));
     const externalRef = conversation.externalConversationRef;
     if (!externalRef) throw new XianyuImSendNotStartedError(new ServiceError(409, 'EXTERNAL_CONVERSATION_MISSING', 'conversation is not linked to xianyu'));
     let client = await prepareImSend(() => this.ensureClient(adminId, accountId));
-    const beforeSend = autoReply ? () => {
+    const beforeSend = autoReply ? async () => {
+      const latest = await this.getConversation(adminId, accountId, conversationId);
+      const currentRef = inboundProductRef && originalConversationItem === latest.itemRef ? undefined : latest.itemRef;
+      if (await isReplyDisabledForProduct(this.store, adminId, accountId, inboundProductRef, currentRef))
+        throw new ServiceError(409, PRODUCT_AUTO_REPLY_DISABLED, 'AI replies to this product are disabled');
       try { assertXianyuSystemUserPoolReady(); } catch { throw new ServiceError(503, 'SYSTEM_USERS_CONFIG_UNAVAILABLE', 'System user configuration unavailable'); }
       if (isXianyuSystemUser(conversation.buyerRef)) throw new ServiceError(409, XIANYU_SYSTEM_USER_IGNORED, 'AI replies to system users are disabled');
     } : undefined;
     const startedAt = new Date().toISOString();
     let sent: { externalMessageRef?: string };
     try {
-      sent = await this.withAccountFailure(adminId, accountId, () => { beforeSend?.(); return client.sendText(externalRef, conversation.buyerRef, normalizedText, requestId, beforeSend); });
+      sent = await this.withAccountFailure(adminId, accountId, async () => { if (beforeSend) await beforeSend(); return client.sendText(externalRef, conversation.buyerRef, normalizedText, requestId, beforeSend); });
     } catch (error) {
       if (isAmbiguousImSendError(error)) {
         const recovered = await this.reconcileOutboundSend(adminId, accountId, externalRef, { bodyType: 'text', content: normalizedText, startedAt });
@@ -219,7 +225,7 @@ export class XianyuImService {
       // Refresh once inside bootstrap: a cached token can survive a rejected
       // send, but a second token request can immediately issue another challenge.
       client = await this.ensureClient(adminId, accountId, { forceCredentialRefresh: isValidationTextSendError(error) });
-      sent = await this.withAccountFailure(adminId, accountId, () => { beforeSend?.(); return client.sendText(externalRef, conversation.buyerRef, normalizedText, requestId, beforeSend); });
+      sent = await this.withAccountFailure(adminId, accountId, async () => { if (beforeSend) await beforeSend(); return client.sendText(externalRef, conversation.buyerRef, normalizedText, requestId, beforeSend); });
     }
     if (!sent.externalMessageRef) {
       const recovered = await this.reconcileOutboundSend(adminId, accountId, externalRef, { bodyType: 'text', content: normalizedText, startedAt });
@@ -538,6 +544,7 @@ export class XianyuImService {
           bodyType: classified.bodyType,
           bodyText: parsed.bodyText,
           bodyRef: parsed.bodyRef,
+          productRef: parsed.itemRef ?? conversation.itemRef,
           externalMessageRef: parsed.externalMessageRef,
           externalMessageRefAliases: parsed.externalMessageRefAliases,
           source: parsed.direction === 'outbound' ? 'human' : 'system',
@@ -1007,7 +1014,7 @@ export class XianyuImService {
       const code = error instanceof ServiceError ? error.code : (error as { code?: unknown } | null)?.code;
       const normalizedCode = typeof code === 'string' ? code : error instanceof Error ? error.message : String(error);
       // Local credential/policy fences provide no evidence of platform session failure.
-      if (normalizedCode === 'XIANYU_VERIFICATION_CREDENTIAL_CHANGED' || normalizedCode === XIANYU_SYSTEM_USER_IGNORED || normalizedCode === 'SYSTEM_USERS_CONFIG_UNAVAILABLE') return;
+      if (normalizedCode === 'XIANYU_VERIFICATION_CREDENTIAL_CHANGED' || normalizedCode === PRODUCT_AUTO_REPLY_DISABLED || normalizedCode === XIANYU_SYSTEM_USER_IGNORED || normalizedCode === 'SYSTEM_USERS_CONFIG_UNAVAILABLE') return;
       const classification = classifyXianyuFailure({ errorCode: normalizedCode });
       if (classification.kind === 'verification_required') {
         await this.store.recordAccountRisk({ adminId, accountId, code: normalizedCode.slice(0, 120), source, expectedGeneration });
@@ -1204,6 +1211,7 @@ export class XianyuImService {
       bodyType: effectiveEvent.bodyType,
       bodyText: effectiveEvent.bodyText,
       bodyRef: effectiveEvent.assetRef,
+      productRef: effectiveEvent.itemRef ?? conversation.itemRef,
       externalMessageRef: effectiveEvent.externalMessageRef,
       externalMessageRefAliases: effectiveEvent.externalMessageRefAliases,
       source: effectiveEvent.direction === 'outbound' ? 'human' : 'system',

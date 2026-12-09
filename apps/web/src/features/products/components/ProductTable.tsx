@@ -1,7 +1,8 @@
+import { useRef, useState } from 'react';
 import type { ProductVM } from '../types';
 import { PlaceholderCell } from '../../../shared/ui/PlaceholderCell';
 
-export function ProductTable({ products, page, totalPages, total, sortBy, sortOrder, onSortChange, onPageChange, onOpen, onOpenXianyuDetail, onOpenKnowledgeBase, selectedIds = [], onToggleSelected, onToggleAll, onOpenAutomation, automationSummary }: {
+export function ProductTable({ products, page, totalPages, total, sortBy, sortOrder, onSortChange, onPageChange, onOpen, onOpenXianyuDetail, onOpenKnowledgeBase, selectedIds = [], onToggleSelected, onToggleAll, onOpenAutomation, automationSummary, onSetAutoReply }: {
   products: ProductVM[];
   page: number;
   totalPages: number;
@@ -17,6 +18,7 @@ export function ProductTable({ products, page, totalPages, total, sortBy, sortOr
   onToggleSelected?: (productId: string) => void;
   onToggleAll?: (checked: boolean) => void;
   onOpenAutomation?: (productId: string) => void;
+  onSetAutoReply?: (product: ProductVM, enabled: boolean) => Promise<void>;
   automationSummary?: (product: ProductVM) => { label: string; detail: string; tone: 'ok' | 'warn' | 'muted' };
 }) {
   const automationEnabled = Boolean(onToggleSelected && onOpenAutomation);
@@ -30,7 +32,7 @@ export function ProductTable({ products, page, totalPages, total, sortBy, sortOr
     <div className="products-table-scroll">
       <div className={`products-table${automationEnabled ? ' products-table-automation' : ''}`} role="table" aria-label="商品列表">
         <div className="products-row products-head" role="row">{automationEnabled && <span className="products-check-cell"><input type="checkbox" aria-label="选择全部商品" checked={products.length > 0 && products.every((product) => selectedIds.includes(product.id))} onChange={(event) => onToggleAll?.(event.target.checked)} /></span>}<span>商品标题</span><span>价格</span><span>关联卡券</span>{automationEnabled && <span>自动化</span>}<span>知识库</span><span>{sortButton('createdAt', '创建时间')}</span>{!automationEnabled && <span>{sortButton('updatedAt', '闲鱼更新时间')}</span>}<span>操作</span></div>
-        {products.map((product) => <div className="products-row" role="row" key={product.id}>{automationEnabled && <span className="products-check-cell"><input type="checkbox" aria-label={`选择${product.title}`} checked={selectedIds.includes(product.id)} onChange={() => onToggleSelected?.(product.id)} /></span>}<div className="products-title"><button className="products-title-link" type="button" onClick={() => onOpen(product.id)}><strong>{product.title}</strong></button><small>{product.externalProductRef ?? product.id}</small></div><span>{product.priceMinor === undefined ? <PlaceholderCell className="products-placeholder">—</PlaceholderCell> : formatPrice(product.priceMinor)}</span><span className="products-coupons">{product.couponBatches?.length ? product.couponBatches.map((coupon) => coupon.label || coupon.id).join('、') : <PlaceholderCell className="products-placeholder">未关联卡券</PlaceholderCell>}</span>{automationEnabled && (() => { const summary = automationSummary?.(product) ?? { label: '读取中...', detail: '正在读取规则', tone: 'muted' as const }; return <span className="products-automation-status"><em className={`products-status products-status-${summary.tone}`}>{summary.label}</em><small>{summary.detail || '\u00a0'}</small></span>; })()}<span className="products-knowledge-base" title={product.knowledgeBase || undefined}>{product.knowledgeBase || <PlaceholderCell className="products-placeholder">—</PlaceholderCell>}</span><time className="products-meta">{formatDate(product.createdAt)}</time>{automationEnabled ? <span className="products-row-actions"><button className="btn ghost btn-small" type="button" data-testid={`product-detail-${product.id}`} onClick={() => onOpenXianyuDetail(product.id)}>详情</button><button className="btn ghost btn-small" type="button" data-testid={`product-knowledge-base-${product.id}`} onClick={() => onOpenKnowledgeBase(product.id)}>知识库</button><button className="btn primary btn-small" type="button" data-testid={`product-automation-${product.id}`} onClick={() => onOpenAutomation?.(product.id)}>自动化</button></span> : <><time className="products-meta">{product.xianyuUpdatedAt ? formatDate(product.xianyuUpdatedAt) : '未获取'}</time><span className="products-row-actions"><button className="btn ghost btn-small" type="button" data-testid={`product-detail-${product.id}`} onClick={() => onOpenXianyuDetail(product.id)}>详情</button><button className="btn ghost btn-small" type="button" data-testid={`product-knowledge-base-${product.id}`} onClick={() => onOpenKnowledgeBase(product.id)}>知识库</button></span></>}</div>)}
+        {products.map((product) => <div className="products-row" role="row" key={product.id}>{automationEnabled && <span className="products-check-cell"><input type="checkbox" aria-label={`选择${product.title}`} checked={selectedIds.includes(product.id)} onChange={() => onToggleSelected?.(product.id)} /></span>}<div className="products-title"><button className="products-title-link" type="button" onClick={() => onOpen(product.id)}><strong>{product.title}</strong></button><small>{product.externalProductRef ?? product.id}</small>{onSetAutoReply && <ProductReplySwitch product={product} onSet={onSetAutoReply} />}</div><span>{product.priceMinor === undefined ? <PlaceholderCell className="products-placeholder">—</PlaceholderCell> : formatPrice(product.priceMinor)}</span><span className="products-coupons">{product.couponBatches?.length ? product.couponBatches.map((coupon) => coupon.label || coupon.id).join('、') : <PlaceholderCell className="products-placeholder">未关联卡券</PlaceholderCell>}</span>{automationEnabled && (() => { const summary = automationSummary?.(product) ?? { label: '读取中...', detail: '正在读取规则', tone: 'muted' as const }; return <span className="products-automation-status"><em className={`products-status products-status-${summary.tone}`}>{summary.label}</em><small>{summary.detail || '\u00a0'}</small></span>; })()}<span className="products-knowledge-base" title={product.knowledgeBase || undefined}>{product.knowledgeBase || <PlaceholderCell className="products-placeholder">—</PlaceholderCell>}</span><time className="products-meta">{formatDate(product.createdAt)}</time>{automationEnabled ? <span className="products-row-actions"><button className="btn ghost btn-small" type="button" data-testid={`product-detail-${product.id}`} onClick={() => onOpenXianyuDetail(product.id)}>详情</button><button className="btn ghost btn-small" type="button" data-testid={`product-knowledge-base-${product.id}`} onClick={() => onOpenKnowledgeBase(product.id)}>知识库</button><button className="btn primary btn-small" type="button" data-testid={`product-automation-${product.id}`} onClick={() => onOpenAutomation?.(product.id)}>自动化</button></span> : <><time className="products-meta">{product.xianyuUpdatedAt ? formatDate(product.xianyuUpdatedAt) : '未获取'}</time><span className="products-row-actions"><button className="btn ghost btn-small" type="button" data-testid={`product-detail-${product.id}`} onClick={() => onOpenXianyuDetail(product.id)}>详情</button><button className="btn ghost btn-small" type="button" data-testid={`product-knowledge-base-${product.id}`} onClick={() => onOpenKnowledgeBase(product.id)}>知识库</button></span></>}</div>)}
       </div>
     </div>
     <nav className="products-pagination" aria-label="商品列表分页" data-testid="products-pagination">
@@ -43,6 +45,28 @@ export function ProductTable({ products, page, totalPages, total, sortBy, sortOr
       <span className="products-pagination-status">第 {page} / {totalPages} 页</span>
     </nav>
   </div>;
+}
+
+function ProductReplySwitch({ product, onSet }: {
+  product: ProductVM;
+  onSet: (product: ProductVM, enabled: boolean) => Promise<void>;
+}) {
+  const busy = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const enabled = product.autoReplyEnabled !== false;
+  async function change() {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    try { await onSet(product, !enabled); }
+    finally { busy.current = false; setSaving(false); }
+  }
+  return <button className="products-reply-switch" type="button" data-testid={`product-auto-reply-${product.id}`} role="switch" aria-checked={enabled}
+    aria-label={`允许「${product.title}」自动回复`} title="仅控制此商品的 AI 回复，不影响自动发货；开启后仍遵循账号设置。"
+    disabled={saving} onClick={() => void change()}>
+    <span className="products-reply-track" aria-hidden="true" />
+    {saving ? '保存中…' : `自动回复：${enabled ? '开' : '关'}`}
+  </button>;
 }
 
 function formatPrice(priceMinor?: number) { return priceMinor === undefined ? '—' : `¥${(priceMinor / 100).toFixed(2)}`; }

@@ -26,7 +26,7 @@ services:
       retries: 30
 
   object-storage:
-    image: minio/minio:latest
+    image: ${OBJECT_STORAGE_IMAGE:?Set OBJECT_STORAGE_IMAGE to the tested release or digest already serving the data volume}
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
@@ -43,7 +43,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgres://xianyu:${POSTGRES_PASSWORD}@postgres:5432/xianyu_agent
+      DATABASE_URL: ${DATABASE_URL_DOCKER:-postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}}
       XIANYU_SYSTEM_USERS_FILE: /app/runtime-config/xianyu-system-users.json
       REDIS_URL: redis://redis:6379
       OBJECT_STORAGE_ENDPOINT: http://object-storage:9000
@@ -92,7 +92,7 @@ services:
     environment:
       XIANYU_IM_OWNER_URL: http://api:8080
       XIANYU_SYSTEM_USERS_FILE: /app/runtime-config/xianyu-system-users.json
-      DATABASE_URL: postgres://xianyu:${POSTGRES_PASSWORD}@postgres:5432/xianyu_agent
+      DATABASE_URL: ${DATABASE_URL_DOCKER:-postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}}
       REDIS_URL: redis://redis:6379
       OBJECT_STORAGE_ENDPOINT: http://object-storage:9000
       OBJECT_STORAGE_ACCESS_KEY: ${OBJECT_STORAGE_ACCESS_KEY}

@@ -66,7 +66,7 @@ export function AccountLoginModal({ api, account, initialMethod = 'qr', onClose,
         <LoginMethodSelector value={method} onChange={setMethod} />
         <div className="account-login-body">
           {close.confirmation}
-          {method === 'qr' && <QrLoginView model={qrController.model} onCancel={() => void qrController.cancel()} />}
+          {method === 'qr' && <QrLoginView onRetry={() => void qrController.retry()} model={qrController.model} onCancel={() => void qrController.cancel()} />}
           {method === 'cookie' && <CookieLoginForm api={api} existingAccountId={account?.id} onCompleted={onCompleted} />}
           {method === 'password' && <PasswordLoginForm api={api} existingAccountId={account?.id} onCompleted={onCompleted} onClose={onClose} />}
         </div>

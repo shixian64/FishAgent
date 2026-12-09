@@ -59,3 +59,22 @@ test('production release clears historical deleted accounts before publishing th
   assert.match(deployScript, /--all-deleted --apply --im-owner-url=http:\/\/127\.0\.0\.1:8080/);
   assert.match(apiDockerfile, /COPY scripts\/purge-deleted-account\.mjs \.\/scripts\/purge-deleted-account\.mjs/);
 });
+
+test('fork deployments are explicit, restricted to the current repo and fail closed on a different stack', () => {
+  assert.match(workflow, /vars.ENABLE_PRODUCTION_DEPLOY/);
+  assert.match(workflow, /EXPECTED_REPO: ./);
+  assert.match(workflow, /https:\/\/github.com\/\$EXPECTED_REPO/);
+  assert.match(workflow, /export APP_DIR="\$PWD"/);
+  assert.doesNotMatch(deployScript, /curl -[^ ]*k/);
+  assert.match(deployScript, /ps --status running -q/);
+});
+
+test('database backup is taken with writers quiesced before migration, and failure preserves the pre-migration recovery path', () => {
+  const stopped = deployScript.indexOf('stop -t 120 api worker');
+  const backup = deployScript.indexOf('exec pg_dump -Fc');
+  const checked = deployScript.indexOf('pg_restore --list', backup);
+  const migration = deployScript.indexOf('migration_started=1');
+  assert.ok(stopped > 0 && stopped < backup && backup < checked && checked < migration);
+  assert.match(deployScript, /set -Eeuo pipefail/);
+  assert.match(deployScript, /sudo mktemp/);
+});

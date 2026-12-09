@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+if [[ "${DEPLOY_LAYOUT:-}" == mounted-workspace ]]; then
+  exec bash "$(dirname "$0")/deploy-mounted-workspace.sh" "$@"
+fi
 
 APP_DIR="${APP_DIR:-/home/ubuntu/xianyu-agent-prod}"
 COMPOSE_FILE="${COMPOSE_FILE:-compose.prod.yml}"
@@ -30,7 +33,7 @@ wait_for_status() {
   local attempt status
 
   for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1)); do
-    status="$(curl -ksS -o /dev/null -w '%{http_code}' "$url" || true)"
+    status="$(curl --connect-timeout 5 --max-time 15 -sS -o /dev/null -w '%{http_code}' "$url" || true)"
     if [[ "$status" == "$expected" ]]; then
       return 0
     fi
@@ -46,7 +49,7 @@ wait_for_text() {
   local attempt body
 
   for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1)); do
-    body="$(curl -ksS "$url" || true)"
+    body="$(curl --connect-timeout 5 --max-time 15 -sS "$url" || true)"
     if grep -Fq "$expected" <<<"$body"; then
       return 0
     fi
@@ -117,8 +120,8 @@ backend_services_running() {
 legacy_recovery_healthy() {
   local attempt health ready
   for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1)); do
-    health="$(curl -ksS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$UPSTREAM_PORT/healthz" || true)"
-    ready="$(curl -ksS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$UPSTREAM_PORT/readyz" || true)"
+    health="$(curl --connect-timeout 5 --max-time 15 -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$UPSTREAM_PORT/healthz" || true)"
+    ready="$(curl --connect-timeout 5 --max-time 15 -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$UPSTREAM_PORT/readyz" || true)"
     if backend_services_running && [[ "$health" == "200" && "$ready" == "200" ]]; then
       return 0
     fi
@@ -151,6 +154,12 @@ trap on_exit EXIT
 
 cd "$APP_DIR" || fail "找不到部署目录: $APP_DIR"
 [[ -f "$COMPOSE_FILE" ]] || fail "找不到 Compose 文件: $APP_DIR/$COMPOSE_FILE"
+if [[ "${INGRESS_LAYOUT:-local}" == split ]]; then
+  # Do not create a parallel backend beside the existing custom production stack.
+  for svc in api worker postgres; do
+    [[ -n "$(docker compose -f "$COMPOSE_FILE" ps --status running -q "$svc")" ]] || fail '现网不是此 Compose 项目，拒绝切换或创建第二套服务'
+  done
+fi
 bash scripts/initialize-runtime-config.sh "$APP_DIR"
 
 if [[ "$COMPOSE_FILE" != "compose.prod.yml" && "${ALLOW_NONPROD_COMPOSE:-0}" != "1" ]]; then
@@ -162,9 +171,19 @@ docker compose -f "$COMPOSE_FILE" config \
   | grep -Eq "published: [\"']?$UPSTREAM_PORT[\"']?$" \
   || fail "$COMPOSE_FILE 未发布 127.0.0.1:$UPSTREAM_PORT，拒绝继续部署"
 
-sudo test -f "$NGINX_SITE" || fail "找不到 Nginx 配置: $NGINX_SITE"
-sudo grep -Eq "proxy_pass http://127\\.0\\.0\\.1:$UPSTREAM_PORT([;[:space:]]|$)" "$NGINX_SITE" \
-  || fail "Nginx 未反代到 127.0.0.1:$UPSTREAM_PORT，拒绝继续部署"
+case "${INGRESS_LAYOUT:-local}" in
+  local)
+    sudo test -f "$NGINX_SITE" || fail "找不到 Nginx 配置: $NGINX_SITE"
+    sudo grep -Eq "proxy_pass http://127\\.0\\.0\\.1:$UPSTREAM_PORT([;[:space:]]|$)" "$NGINX_SITE" \
+      || fail "Nginx 未反代到 127.0.0.1:$UPSTREAM_PORT，拒绝继续部署"
+    ;;
+  split)
+    # API readiness must work locally. TLS and routing are checked over the actual public hostname.
+    [[ "$PUBLIC_BASE_URL" == https://* ]] || fail '分离入口需要 HTTPS'
+    wait_for_status "$PUBLIC_BASE_URL/readyz" "200"
+    ;;
+  *) fail '未知 INGRESS_LAYOUT' ;;
+esac
 
 # 先完成前端构建，再触碰正在运行的 API/Worker。这样 registry/npm/Docker
 # 网络或 TypeScript/Vite 构建失败时，不会留下“后端已切换、前端仍旧版”的半发布状态。
@@ -239,6 +258,20 @@ if (( first_cutover == 1 )); then
   [[ "$candidate_count" == "$approved_candidate_count" && "$candidate_digest" == "$approved_candidate_digest" ]] \
     || fail '停机后历史发货候选清单已变化，需重新核对签收'
 fi
+# Application writers are quiesced; do not migrate without a readable recovery artifact.
+# Never overwrite the last known-good archive. On failure the EXIT trap restarts the old writers.
+db_backup_dir="$BACKUP_ROOT-db"
+sudo install -d -m 0700 "$db_backup_dir"
+db_archive="$(sudo mktemp "$db_backup_dir/pre-migration-XXXXXXXX.dump")"
+if ! docker compose -f "$COMPOSE_FILE" exec -T postgres sh -ec 'exec pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | sudo tee "$db_archive" >/dev/null; then
+  sudo rm -f -- "$db_archive"
+  fail '数据库备份失败，未执行迁移'
+fi
+if ! sudo cat "$db_archive" | docker compose -f "$COMPOSE_FILE" exec -T postgres sh -ec 'pg_restore --list >/dev/null; cat >/dev/null'; then
+  sudo rm -f -- "$db_archive"
+  fail '数据库备份目录不可读取，未执行迁移'
+fi
+printf 'pre-migration database archive: %s\n' "$db_archive"
 migration_started=1
 docker compose -f "$COMPOSE_FILE" run --rm --no-deps api node scripts/migrate.mjs
 if (( first_cutover == 1 )); then
@@ -262,7 +295,7 @@ docker compose -f "$COMPOSE_FILE" exec -T api node scripts/purge-deleted-account
   --all-deleted --apply --im-owner-url=http://127.0.0.1:8080
 
 
-session_status="$(curl -ksS -o /dev/null -w '%{http_code}' "$PUBLIC_BASE_URL/api/v1/auth/session" || true)"
+session_status="$(curl --connect-timeout 5 --max-time 15 -sS -o /dev/null -w '%{http_code}' "$PUBLIC_BASE_URL/api/v1/auth/session" || true)"
 case ",$session_status," in
   *,200,*|*,401,*|*,403,*) ;;
   *) fail "会话接口返回异常状态: $session_status" ;;

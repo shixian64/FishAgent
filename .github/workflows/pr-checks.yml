@@ -1,0 +1,27 @@
+name: Pull request checks
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: node --test scripts/production-deploy-workflow.test.mjs
+      - name: Start disposable database (runner loopback only)
+        run: |
+          dbpw="$(openssl rand -hex 32)"
+          echo "::add-mask::$dbpw"
+          docker run -d --name fish-ci-db -e POSTGRES_PASSWORD="$dbpw" -p 127.0.0.1:55432:5432 postgres:17-alpine
+          for key in DATABASE_URL PRODUCT_SYNC_TEST_DATABASE_URL INVITE_TEST_DATABASE_URL; do
+            echo "$key=postgres://postgres:$dbpw@127.0.0.1:55432/postgres" >> "$GITHUB_ENV"
+          done
+      - run: node apps/api/scripts/migrate.mjs
+      - run: node --import tsx --test apps/api/scripts/listing-description.test.mjs tools/listing-description-helper/fill.test.mjs apps/api/scripts/product-sync-window.test.ts apps/api/scripts/order-delivery-state.test.ts apps/api/scripts/auto-reply-agent.test.ts apps/api/scripts/auto-reply-product-gate.test.ts apps/api/scripts/product-auto-reply-setting.test.ts
+      - run: npm --workspace apps/web run test -- src/features/products src/features/accounts/api.test.ts

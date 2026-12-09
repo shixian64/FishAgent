@@ -473,18 +473,22 @@ export class ProductService {
 export class ProductSyncService {
   constructor(private readonly store: Store, private readonly xianyu: XianyuMtopClient, private readonly audit: (input: { actorId: string; action: string; targetRef?: string; requestId: string; traceId: string; payload: unknown; accountId?: string }) => Promise<string>) {}
 
-  async sync(input: { adminId: string; accountId: string; pageSize?: unknown; maxPages?: unknown; requestId: string; traceId: string }): Promise<ProductSyncResult> {
+  async sync(input: { adminId: string; accountId: string; cursor?: unknown; pageSize?: unknown; maxPages?: unknown; requestId: string; traceId: string }): Promise<ProductSyncResult> {
     if (!isUuid(input.accountId) || !(await this.store.hasAccountScope(input.adminId, input.accountId))) throw new ServiceError(403, 'FORBIDDEN', 'account scope required');
     const pageSize = normalizeBoundedInteger(input.pageSize, 20, 1, 100);
     const maxPages = normalizeBoundedInteger(input.maxPages, 20, 1, 100);
     const syncRunId = createId();
-    const fetched = await this.xianyu.fetchItemsAll(input.adminId, input.accountId, pageSize, maxPages);
+    if (input.cursor !== undefined && (typeof input.cursor !== 'string' || !isUuid(input.cursor))) throw new ServiceError(422, 'VALIDATION_FAILED', 'invalid product sync cursor');
+    const stale = () => new ServiceError(409, 'PRODUCT_SYNC_SUPERSEDED', '同步批次已被替换，请从第一页重新同步');
+    const window = await this.store.productSyncWindow(input.adminId, input.accountId, pageSize, input.cursor);
+    if (!window) throw stale();
+    const fetched = await this.xianyu.fetchItemsAll(input.adminId, input.accountId, window.pageSize, maxPages, window.pageNumber);
     const firstFailure = fetched.pages.find((page) => !page.success);
     if (firstFailure) {
       if (firstFailure.accountInvalid) throw new ServiceError(409, 'ACCOUNT_REAUTH_REQUIRED', firstFailure.message ?? 'xianyu credential is invalid', { errorCode: firstFailure.errorCode });
       throw new ServiceError(502, 'XIANYU_SYNC_FAILED', firstFailure.message ?? 'xianyu product sync failed', { errorCode: firstFailure.errorCode });
     }
-    await this.store.resetXianyuListRanks(input.adminId, input.accountId);
+    let unchangedCount = 0;
     let createdCount = 0;
     let updatedCount = 0;
     let skippedLocalDraftCount = 0;
@@ -495,15 +499,18 @@ export class ProductSyncService {
       const batch = fetched.items.slice(offset, offset + 4);
       syncedItems.push(...await Promise.all(batch.map((item) => this.enrichRemoteUpdatedAt(input.adminId, input.accountId, item))));
     }
-    for (const syncedItem of syncedItems) {
-      const upserted = await this.store.upsertExternalProduct({ adminId: input.adminId, accountId: input.accountId, item: syncedItem, syncedAt });
+    const next = fetched.hasMore ? { token: createId(), pageSize: window.pageSize, pageNumber: window.pageNumber + fetched.pages.length } : undefined;
+    const results = await this.store.applyProductSyncWindow({ adminId: input.adminId, accountId: input.accountId, token: window.token, items: syncedItems, syncedAt, next });
+    if (!results) throw stale();
+    for (const upserted of results) {
       products.push(upserted.product);
       if (upserted.action === 'created') createdCount += 1;
       else if (upserted.action === 'updated') updatedCount += 1;
+      else if (upserted.action === 'unchanged') unchangedCount += 1;
       else skippedLocalDraftCount += 1;
     }
-    await this.audit({ actorId: input.adminId, action: 'product.sync.completed', targetRef: syncRunId, requestId: input.requestId, traceId: input.traceId, accountId: input.accountId, payload: { pagesFetched: fetched.pages.length, fetchedCount: fetched.items.length, createdCount, updatedCount, skippedLocalDraftCount, hasMore: fetched.hasMore } });
-    return { syncRunId, accountId: input.accountId, pageNumber: 1, pageSize, pagesFetched: fetched.pages.length, fetchedCount: fetched.items.length, createdCount, updatedCount, skippedLocalDraftCount, items: products, hasMore: fetched.hasMore, nextPageNumber: fetched.hasMore ? fetched.pages.length + 1 : undefined };
+    await this.audit({ actorId: input.adminId, action: 'product.sync.completed', targetRef: syncRunId, requestId: input.requestId, traceId: input.traceId, accountId: input.accountId, payload: { pagesFetched: fetched.pages.length, fetchedCount: fetched.items.length, createdCount, updatedCount, unchangedCount, skippedLocalDraftCount, hasMore: fetched.hasMore } });
+    return { syncRunId, accountId: input.accountId, pageNumber: window.pageNumber, pageSize: window.pageSize, pagesFetched: fetched.pages.length, fetchedCount: fetched.items.length, createdCount, updatedCount, unchangedCount, skippedLocalDraftCount, items: products, hasMore: fetched.hasMore, nextPageNumber: next?.pageNumber, nextCursor: next?.token };
   }
 
   private async enrichRemoteUpdatedAt(adminId: string, accountId: string, item: XianyuProductItem): Promise<XianyuProductItem> {
@@ -554,6 +561,10 @@ function validateProductWrite(input: Record<string, unknown>, patch: boolean): P
   } else if (Object.prototype.hasOwnProperty.call(input, 'attributes') && input.attributes !== undefined) {
     if (!input.attributes || typeof input.attributes !== 'object' || Array.isArray(input.attributes)) throw new ServiceError(422, 'VALIDATION_FAILED', 'attributesJson must be an object');
     result.attributes = { ...(input.attributes as Record<string, unknown>) };
+  }
+  if (patch && Object.prototype.hasOwnProperty.call(input, 'autoReplyEnabled')) {
+    if (typeof input.autoReplyEnabled !== 'boolean') throw new ServiceError(422, 'VALIDATION_FAILED', 'autoReplyEnabled must be a boolean');
+    result.autoReplyEnabled = input.autoReplyEnabled;
   }
   for (const key of ['defaultReplyTemplate', 'knowledgeBase'] as const) {
     if (!Object.prototype.hasOwnProperty.call(input, key)) continue;

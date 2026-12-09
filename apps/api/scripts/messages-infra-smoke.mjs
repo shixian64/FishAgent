@@ -197,6 +197,16 @@ try {
   assert.equal(historyOlder.hasMoreHistory, false);
   console.log('messages infra smoke: PostgreSQL message history pagination passed');
 
+  const earlyId = paginationMessages[0].message.id;
+  assert.equal((await runtime1.store.getMessageById(adminId, paginationConversationId, earlyId))?.id, earlyId);
+  assert.equal(await runtime1.store.getMessageById(adminId, conversationId, earlyId), undefined);
+  assert.equal(await runtime1.store.getMessageById('00000000-0000-4000-8000-000000000000', paginationConversationId, earlyId), undefined);
+  assert.equal(await runtime1.store.findHumanReplyAfterMessage(adminId, paginationConversationId, earlyId), undefined);
+  const intervened = await runtime1.store.createMessage({ adminId, conversationId: paginationConversationId, direction: 'outbound', senderRole: 'agent', bodyType: 'text', source: 'human', createdAt: '2029-01-01T00:00:00.000Z' });
+  assert.equal((await runtime1.store.findHumanReplyAfterMessage(adminId, paginationConversationId, earlyId))?.id, intervened.message.id);
+  assert.equal(await runtime1.store.findHumanReplyAfterMessage('00000000-0000-4000-8000-000000000000', paginationConversationId, earlyId), undefined);
+
+
   const outgoingOne = await runtime1.store.createMessage({ adminId, conversationId, direction: 'outbound', senderRole: 'agent', bodyType: 'text', bodyText: 'postgres read receipt one', externalMessageRef: `receipt-one-${suffix}.PNM`, source: 'human', createdAt: '2030-01-01T00:00:04.000Z', traceId: `receipt-one-${suffix}` });
   const outgoingTwo = await runtime1.store.createMessage({ adminId, conversationId, direction: 'outbound', senderRole: 'agent', bodyType: 'text', bodyText: 'postgres read receipt two', externalMessageRef: `receipt-two-${suffix}.PNM`, source: 'human', createdAt: '2030-01-01T00:00:05.000Z', traceId: `receipt-two-${suffix}` });
   ws = await openSocket(port2, cookie);

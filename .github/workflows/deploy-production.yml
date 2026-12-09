@@ -15,6 +15,8 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main' && (github.repository_owner == 'chemmhi' || vars.ENABLE_PRODUCTION_DEPLOY == 'true')
+    environment: production
     name: Deploy pushed commit
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -25,6 +27,7 @@ jobs:
       DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/home/ubuntu/xianyu-agent-prod' }}
       DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
       DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+      EXPECTED_REPO: ${{ github.repository }}
       DEPLOY_SHA: ${{ github.sha }}
     steps:
       - name: Validate deployment secrets
@@ -50,10 +53,12 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
+          [[ "$DEPLOY_PATH" =~ ^/[a-zA-Z0-9_./-]+$ && "$DEPLOY_PATH" != *..* ]] || exit 2
+          [[ "$EXPECTED_REPO" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || exit 2
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=15 -i "$HOME/.ssh/id_ed25519" -p "$DEPLOY_PORT" \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "EXPECTED_SHA='$DEPLOY_SHA' DEPLOY_PATH='$DEPLOY_PATH' bash -se" <<'REMOTE'
+            "EXPECTED_SHA='$DEPLOY_SHA' EXPECTED_REPO='$EXPECTED_REPO' DEPLOY_PATH='$DEPLOY_PATH' bash -se" <<'REMOTE'
           set -Eeuo pipefail
 
           fail() {
@@ -64,10 +69,28 @@ jobs:
           cd "$DEPLOY_PATH" || fail "部署目录不存在: $DEPLOY_PATH"
           origin_url="$(git remote get-url origin)"
           case "$origin_url" in
-            https://github.com/chemmhi/XianYuAgent.git|git@github.com:chemmhi/XianYuAgent.git) ;;
+            "https://github.com/$EXPECTED_REPO.git"|"https://github.com/$EXPECTED_REPO"|"git@github.com:$EXPECTED_REPO.git") ;;
+            https://github.com/chemmhi/XianYuAgent.git|git@github.com:chemmhi/XianYuAgent.git)
+              [[ "$EXPECTED_REPO" == chemmhi/FishAgent ]] || fail 'fork 不可复用上游 origin'
+              ;;
             *) fail "origin 必须指向 GitHub 仓库，当前为 $origin_url" ;;
           esac
 
+          [[ "$(git branch --show-current)" == main ]] || fail '部署工作树不是 main'
+          # Never run the upstream single-host layout on a fork by accident.
+          # This operator-managed file is outside Git; it contains deployment paths, not app secrets.
+          if [[ "$EXPECTED_REPO" != chemmhi/* ]]; then
+            profile=/etc/fishagent/production.conf
+            [[ -f "$profile" && ! -L "$profile" && ! -L /etc/fishagent ]] || fail '缺少受信的生产部署配置'
+            for entry in /etc/fishagent "$profile"; do
+              [[ "$(stat -c %u "$entry")" == 0 && -z "$(find "$entry" -maxdepth 0 -perm /022 -print)" ]] || fail '部署配置必须由 root 管理'
+            done
+            source "$profile"
+            : "${PUBLIC_BASE_URL:?}" "${WEB_ROOT:?}" "${BACKUP_ROOT:?}" "${INGRESS_LAYOUT:?}"
+            [[ "$PUBLIC_BASE_URL" == https://* ]] || fail '公网入口必须使用 HTTPS'
+            export PUBLIC_BASE_URL WEB_ROOT BACKUP_ROOT INGRESS_LAYOUT NGINX_SITE UPSTREAM_PORT
+          fi
+          export APP_DIR="$PWD"
           if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
             fail "服务器工作树存在未提交的受跟踪文件改动"
           fi

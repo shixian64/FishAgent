@@ -25,6 +25,7 @@ await runtime.store.pool.query(await readFile(new URL('../migrations/003_catalog
 await runtime.store.pool.query(await readFile(new URL('../migrations/013_product_sync.sql', import.meta.url), 'utf8'));
 await runtime.store.pool.query(await readFile(new URL('../migrations/029_product_xianyu_updated_at.sql', import.meta.url), 'utf8'));
 await runtime.store.pool.query(await readFile(new URL('../migrations/030_product_xianyu_list_rank.sql', import.meta.url), 'utf8'));
+await runtime.store.pool.query(await readFile(new URL('../migrations/077_product_auto_reply_enabled.sql', import.meta.url), 'utf8'));
 await runtime.listen();
 port = runtime.server.address().port;
 
@@ -137,6 +138,23 @@ try {
   assert.equal(syncedProducts.find((item) => item.externalProductRef.endsWith('-1'))?.xianyuUpdatedAt, '2026-09-20T12:30:00.000Z');
   assert.equal(syncedProducts.find((item) => item.externalProductRef.endsWith('-2'))?.xianyuUpdatedAt, '2026-09-21T12:30:00.000Z');
   assert.equal(syncedProducts.find((item) => item.externalProductRef.endsWith('-3'))?.xianyuUpdatedAt, undefined);
+  const listing = syncedProducts[0];
+  assert.equal(listing.autoReplyEnabled, true);
+  const disabled = await request(`/api/v1/products/${listing.id}`, {
+    method: 'PATCH',
+    headers: { cookie, 'X-CSRF-Token': csrf, 'Idempotency-Key': `pg-reply-setting-${process.pid}`, 'If-Match-Version': String(listing.configVersion) },
+    body: JSON.stringify({ accountId, autoReplyEnabled: false }),
+  });
+  assert.equal(disabled.response.status, 200);
+  assert.equal(disabled.body.data.autoReplyEnabled, false);
+  assert.equal(await runtime.store.isProductAutoReplyEnabled(adminId, accountId, listing.externalProductRef), false);
+  const syncAgain = await request('/api/v1/products/sync', {
+    method: 'POST', headers: { cookie, 'X-CSRF-Token': csrf, 'Idempotency-Key': `pg-reply-setting-sync-${process.pid}` },
+    body: JSON.stringify({ accountId }),
+  });
+  assert.equal(syncAgain.response.status, 200);
+  assert.equal((await runtime.store.getProduct(adminId, listing.id)).autoReplyEnabled, false);
+
   await runtime.store.upsertCredential({ adminId, accountId, platform: 'xianyu', cookieHeader: 'unb=postgres-delete-smoke' });
 
   const deleted = await request(`/api/v1/accounts/${encodeURIComponent(accountId)}`, {

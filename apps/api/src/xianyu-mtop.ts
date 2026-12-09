@@ -316,10 +316,10 @@ export class XianyuMtopClient {
     return { ...response, ...normalizedPage };
   }
 
-  async fetchItemsAll(adminId: string, accountId: string, pageSize = 20, maxPages = 20): Promise<{ pages: XianyuItemsPageResult[]; items: ProductSyncPageResult['items']; hasMore: boolean }> {
+  async fetchItemsAll(adminId: string, accountId: string, pageSize = 20, maxPages = 20, startPage = 1): Promise<{ pages: XianyuItemsPageResult[]; items: ProductSyncPageResult['items']; hasMore: boolean }> {
     const pages: XianyuItemsPageResult[] = [];
     const items: ProductSyncPageResult['items'] = [];
-    let pageNumber = 1;
+    let pageNumber = startPage;
     let hasMore = false;
     const limit = Math.min(100, Math.max(1, Math.trunc(maxPages)));
     do {

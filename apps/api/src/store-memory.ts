@@ -5,6 +5,9 @@ import { purgeMemoryRepairAccount } from './auto-reply-repair-repository.js';
 import { purgeMemoryAccount } from './account-purge-memory.js';
 import type { AccountDeletionCleanup } from './account-purge-postgres.js';
 import { inviteAccessStatus } from './invite-access.js';
+import type { ProductSyncWindow, ProductSyncWrite } from './domain.js';
+import type { DraftWrite, DescriptionDraft } from './listing-description.js';
+import { projectListing, listingChanged } from './product-sync-projection.js';
 import type { AccountListQuery, AccountListResult, AccountRecord, AccountScopeRecord, AdminRecord, AuditEventRecord, AutoReplyActivitySummary, AutoReplyAgentConfig, AutoReplyAgentConfigPatch, AutoReplyAgentConfigRecord, AutoReplyOutboxRecord, AutoReplyRepairPolicyBundle, AutoReplyRunDetailRecord, AutoReplyRunEventRecord, AutoReplyRunListItem, AutoReplyRunListQuery, AutoReplyRunListResult, AutoReplyRunRecord, AutoReplyRunUpdate, AutoReplyDecision, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyConversationContext, AutoReplyConversationListQuery, AutoReplyConversationListResult, AutoReplyMessageContext, AutoReplyMessageListQuery, AutoReplyMessageListResult, AutoReplyOrderContext, AutoReplyOrderListQuery, AutoReplyOrderListResult, AutoReplyProductContext, AutoReplyProductListQuery, AutoReplyProductListResult, AutoReplyProductLookup, ConversationEventRecord, ConversationListQuery, ConversationListResult, ConversationRecord, CouponAssetRecord, CouponBatchListQuery, CouponBatchListResult, CouponBatchMetadata, CouponBatchRecord, CouponBatchStatus, CouponBindingRecord, CouponItemRecord, CouponReservationItemRecord, CouponReservationPurpose, CouponReservationRecord, CredentialRecord, CredentialRefRecord, CredentialRefStatus, DeliveryRecord, DeliveryRecordStatus, DeliveryStatus, IdempotencyRecord, InboundInboxRecord, InboundQuarantineRecord, LoginSessionRecord, MessageListQuery, MessageListResult, MessageRecord, ModelProviderRoutingRecord, ModelProviderRoutingMode, OrderListQuery, OrderListResult, OrderRecord, OrderSource, OrderUpsertResult, ProductAutomationBatchResult, ProductAutomationConfig, ProductAutomationConfigRecord, ProductKnowledgeBaseMessageRecord, ProductListQuery, ProductListResult, ProductPatch, ProductRecord, ProductStatus, SessionRecord, Store, XianyuItemDetailPersistenceInput, XianyuOrderItem, XianyuProductItem, ProductUpsertResult, AutomationExecutionLedgerRecord } from './domain.js';
 import { autoReplyStageForStatus } from './domain.js';
 import type { AccountVerificationRisk, CredentialRefreshUpdate, VerificationRecoveryRequest } from './domain.js';
@@ -78,6 +81,7 @@ function toAutoReplyConversationContext(conversation: ConversationRecord): AutoR
 
 function toAutoReplyMessageContext(message: MessageRecord): AutoReplyMessageContext {
   return {
+    ...(message.productRef ? { productRef: message.productRef } : {}),
     messageId: message.id,
     direction: message.direction,
     senderRole: message.senderRole,
@@ -111,6 +115,21 @@ function cloneRepairPolicy(bundle: AutoReplyRepairPolicyBundle): AutoReplyRepair
 }
 
 export class MemoryStore implements Store {
+  private readonly listingDescriptionDrafts = new Map<string, DescriptionDraft>();
+  async getDescriptionDraft(adminId: string, productId: string, itemId: string) {
+    const p = await this.getProduct(adminId, productId);
+    if (p?.externalProductRef !== itemId) return undefined;
+    return structuredClone(this.listingDescriptionDrafts.get(productId + ':' + itemId));
+  }
+  async saveDescriptionDraft({adminId, productId, itemId, expected, base, text}: DraftWrite) {
+    const p = await this.getProduct(adminId, productId);
+    if (p?.status !== 'published' || this.products.get(productId)?.externalProductRef !== itemId) return undefined;
+    const key = productId + ':' + itemId;
+    if ((this.listingDescriptionDrafts.get(key)?.revision ?? 0) !== expected) return undefined;
+    const draft = {base, text, revision: expected + 1};
+    this.listingDescriptionDrafts.set(key, draft);
+    return { ...draft };
+  }
   private readonly credentialLoginClaims = new Map<string, { loginSessionId: string; reservationId: string; generation: number; until: number }>();
   readonly kind = 'memory' as const;
   private readonly artifactWrites = new Map<string, Set<Promise<unknown>>>();
@@ -419,6 +438,18 @@ export class MemoryStore implements Store {
     purgeMemoryRepairAccount(this, accountId);
     purgeMemoryAccount(this as unknown as Record<string, unknown>, accountId);
     return { ...account };
+  }
+  async isProductAutoReplyEnabled(adminId: string, accountId: string, productRef: string): Promise<boolean> {
+    if (!(await this.hasAccountScope(adminId, accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
+    const ref = productRef.trim();
+    if (!ref) return true;
+    for (const product of this.products.values()) {
+      if (product.accountId !== accountId || product.autoReplyEnabled !== false) continue;
+      const attrs = product.attributes.xianyu as { externalProductRefs?: unknown } | undefined;
+      if (product.id === ref || product.externalProductRef === ref ||
+          (Array.isArray(attrs?.externalProductRefs) && attrs.externalProductRefs.includes(ref))) return false;
+    }
+    return true;
   }
   async listProducts(adminId: string, query: ProductListQuery): Promise<ProductListResult> {
     const scopedAccountIds = new Set((await this.listScopes(adminId)).map((scope) => scope.accountId));
@@ -829,59 +860,67 @@ export class MemoryStore implements Store {
     const duplicate = [...this.products.values()].find((product) => product.accountId === input.accountId && input.externalProductRef && product.externalProductRef === input.externalProductRef);
     if (duplicate) throw new Error('PRODUCT_DUPLICATE');
     const now = new Date().toISOString();
-    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.externalProductRef, title: input.title, description: input.description, categoryCode: input.categoryCode, attributes: input.attributes ?? {}, defaultReplyTemplate: input.defaultReplyTemplate, knowledgeBase: input.knowledgeBase, configVersion: 1, priceMinor: input.priceMinor, status: input.status ?? 'draft', source: 'local', createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
+    const product: ProductRecord = { autoReplyEnabled: true, id: createId(), accountId: input.accountId, externalProductRef: input.externalProductRef, title: input.title, description: input.description, categoryCode: input.categoryCode, attributes: input.attributes ?? {}, defaultReplyTemplate: input.defaultReplyTemplate, knowledgeBase: input.knowledgeBase, configVersion: 1, priceMinor: input.priceMinor, status: input.status ?? 'draft', source: 'local', createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
     this.products.set(product.id, product);
     return this.productDetail(product);
   }
 
-  async upsertExternalProduct(input: { adminId: string; accountId: string; item: XianyuProductItem; syncedAt: string }): Promise<ProductUpsertResult> {
-    if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
-    const knownRefs = externalProductRefs(input.item);
-    const existing = [...this.products.values()].find((product) => product.accountId === input.accountId && product.externalProductRef && knownRefs.includes(product.externalProductRef));
-    if (existing?.source === 'local' && existing.status === 'draft') return { action: 'skipped_local_draft', product: this.productDetail(existing) };
-    const now = new Date().toISOString();
-    const existingAttributes = existing?.attributes && typeof existing.attributes === 'object' ? existing.attributes : {};
-    const existingXianyu = existingAttributes.xianyu && typeof existingAttributes.xianyu === 'object' && !Array.isArray(existingAttributes.xianyu) ? existingAttributes.xianyu as Record<string, unknown> : {};
-    const incomingXianyu = input.item.attributes?.xianyu && typeof input.item.attributes.xianyu === 'object' && !Array.isArray(input.item.attributes.xianyu) ? input.item.attributes.xianyu as Record<string, unknown> : {};
-    const attributes = {
-      ...existingAttributes,
-      ...input.item.attributes,
-      xianyu: {
-        ...existingXianyu,
-        ...incomingXianyu,
-        detailUrl: input.item.detailUrl,
-        externalStatus: input.item.externalStatus,
-        imageUrls: input.item.imageUrls,
-        externalProductRefs: [...new Set([
-          ...(Array.isArray(existingXianyu.externalProductRefs) ? existingXianyu.externalProductRefs.map((value) => String(value).trim()) : []),
-          ...knownRefs,
-        ].filter(Boolean))],
-        ...(input.item.xianyuUpdatedAt ? { updatedAt: input.item.xianyuUpdatedAt } : {}),
-        ...(existingXianyu.detail !== undefined ? { detail: existingXianyu.detail } : incomingXianyu.detail !== undefined ? { detail: incomingXianyu.detail } : {}),
-      },
-    };
-    const detailDescription = readAutoReplyProductDescription(attributes);
-    const incomingDescription = typeof input.item.description === 'string' && input.item.description.trim() ? input.item.description.trim() : undefined;
-    if (existing) {
-      existing.externalProductRef = input.item.externalProductRef;
-      existing.title = input.item.title;
-      existing.description = incomingDescription ?? readAutoReplyProductDescription(existing.attributes, existing.description) ?? detailDescription;
-      existing.categoryCode = input.item.categoryCode;
-      existing.priceMinor = input.item.priceMinor;
-      existing.attributes = attributes;
-      existing.source = 'xianyu';
-      existing.sourcePayloadDigest = input.item.sourcePayloadDigest;
-      existing.lastSyncedAt = input.syncedAt;
-      existing.xianyuUpdatedAt = input.item.xianyuUpdatedAt ?? existing.xianyuUpdatedAt;
-      existing.xianyuListRank = input.item.xianyuListRank ?? existing.xianyuListRank;
-      existing.status = 'published';
-      existing.configVersion += 1;
-      existing.updatedAt = now;
-      return { action: 'updated', product: this.productDetail(existing) };
+  private readonly productWindows = new Map<string, ProductSyncWindow & { ranks: Map<string, number> }>();
+  async productSyncWindow(adminId: string, accountId: string, pageSize: number, cursor?: string): Promise<ProductSyncWindow | undefined> {
+    if (!await this.hasAccountScope(adminId, accountId)) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
+    if (!cursor) this.productWindows.set(accountId, { token: createId(), pageNumber: 1, pageSize, ranks: new Map() });
+    const window = this.productWindows.get(accountId);
+    return window && (!cursor || window.token === cursor) ? { token: window.token, pageNumber: window.pageNumber, pageSize: window.pageSize } : undefined;
+  }
+
+  async applyProductSyncWindow(input: ProductSyncWrite): Promise<ProductUpsertResult[] | undefined> {
+    if (!await this.hasAccountScope(input.adminId, input.accountId)) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
+    const window = this.productWindows.get(input.accountId);
+    if (!window || window.token !== input.token) return undefined;
+    // No await inside staging or commit. New objects keep a failed batch invisible.
+    const staged = new Map([...this.products].filter(([, p]) => p.accountId === input.accountId));
+    const ranks = new Map(window.ranks);
+    const results = input.items.map(item => {
+      const result = this.upsertListing(staged, input.accountId, { ...item, xianyuListRank: undefined }, input.syncedAt);
+      if (item.xianyuListRank !== undefined && result.action !== 'skipped_local_draft') ranks.set(result.product.id, item.xianyuListRank);
+      return result;
+    });
+    if (!input.next) for (const [id, p] of staged) {
+      if (p.source === 'xianyu') staged.set(id, { ...p, xianyuListRank: ranks.get(id) });
     }
-    const product: ProductRecord = { id: createId(), accountId: input.accountId, externalProductRef: input.item.externalProductRef, title: input.item.title, description: incomingDescription ?? detailDescription, categoryCode: input.item.categoryCode, attributes, configVersion: 1, priceMinor: input.item.priceMinor, status: 'published', source: 'xianyu', lastSyncedAt: input.syncedAt, xianyuUpdatedAt: input.item.xianyuUpdatedAt, xianyuListRank: input.item.xianyuListRank, sourcePayloadDigest: input.item.sourcePayloadDigest, createdAt: now, updatedAt: now, skuCount: 0, assetCount: 0, skus: [], assets: [] };
-    this.products.set(product.id, product);
-    return { action: 'created', product: this.productDetail(product) };
+    for (const [id, p] of staged) this.products.set(id, p);
+    if (input.next) this.productWindows.set(input.accountId, { ...input.next, ranks });
+    else this.productWindows.delete(input.accountId);
+    return results.map(r => ({ ...r, product: { ...staged.get(r.product.id)! } }));
+  }
+
+  async upsertExternalProduct(input: { adminId: string; accountId: string; item: XianyuProductItem; syncedAt: string }): Promise<ProductUpsertResult> {
+    if (!await this.hasAccountScope(input.adminId, input.accountId)) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
+    const result = this.upsertListing(this.products, input.accountId, input.item, input.syncedAt);
+    return { ...result, product: this.productDetail(result.product) };
+  }
+
+  private upsertListing(products: Map<string, ProductRecord>, accountId: string, item: XianyuProductItem, syncedAt: string): ProductUpsertResult {
+    const knownRefs = externalProductRefs(item);
+    const candidates = [...products.values()].filter(p => p.accountId === accountId);
+    const existing = candidates.find(p => p.externalProductRef === item.externalProductRef)
+      ?? candidates.find(p => p.externalProductRef && knownRefs.includes(p.externalProductRef))
+      ?? candidates.find(p => {
+        const attrs = p.attributes.xianyu as { externalProductRefs?: unknown } | undefined;
+        return Array.isArray(attrs?.externalProductRefs) && attrs.externalProductRefs.some(ref => knownRefs.includes(ref));
+      });
+    if (existing?.source === 'local' && existing.status === 'draft') return { action: 'skipped_local_draft', product: existing };
+    const listing = projectListing(item, existing);
+    const changed = !existing || listingChanged(existing, listing);
+    const now = new Date().toISOString();
+    const product: ProductRecord = {
+      autoReplyEnabled: true, id: existing?.id ?? createId(), accountId, createdAt: now, ...existing, ...listing,
+      xianyuUpdatedAt: item.xianyuUpdatedAt ?? existing?.xianyuUpdatedAt, xianyuListRank: item.xianyuListRank ?? existing?.xianyuListRank,
+      sourcePayloadDigest: item.sourcePayloadDigest, lastSyncedAt: syncedAt, updatedAt: changed ? now : existing!.updatedAt,
+      configVersion: (existing?.configVersion ?? 0) + Number(changed),
+    };
+    products.set(product.id, product);
+    return { action: !existing ? 'created' : changed ? 'updated' : 'unchanged', product };
   }
   async resetXianyuListRanks(adminId: string, accountId: string): Promise<void> {
     if (!(await this.hasAccountScope(adminId, accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
@@ -894,6 +933,7 @@ export class MemoryStore implements Store {
     if (!product) return undefined;
     if (!(await this.hasAccountScope(input.adminId, product.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
     if (product.configVersion !== input.expectedConfigVersion) throw new Error('PRODUCT_VERSION_CONFLICT');
+    if (input.patch.autoReplyEnabled !== undefined) product.autoReplyEnabled = input.patch.autoReplyEnabled;
     if (input.patch.title !== undefined) product.title = input.patch.title;
     if (input.patch.description !== undefined) product.description = input.patch.description ?? undefined;
     if (input.patch.categoryCode !== undefined) product.categoryCode = input.patch.categoryCode ?? undefined;
@@ -1261,6 +1301,28 @@ export class MemoryStore implements Store {
     return { ...current };
   }
 
+  async getMessageById(adminId: string, conversationId: string, messageId: string): Promise<MessageRecord | undefined> {
+    const msg = this.messages.get(messageId);
+    const conversation = this.conversations.get(conversationId);
+    if (!msg || !conversation || msg.conversationId !== conversationId || msg.accountId !== conversation.accountId || !(await this.hasAccountScope(adminId, msg.accountId))) return undefined;
+    return { ...msg, riskFlags: [...msg.riskFlags] };
+  }
+  async findHumanReplyAfterMessage(adminId: string, conversationId: string, messageId: string): Promise<MessageRecord | undefined> {
+    const anchor = await this.getMessageById(adminId, conversationId, messageId);
+    if (!anchor) return undefined;
+    const cursors = new Map<string, number>();
+    for (const event of this.conversationEvents.get(conversationId) ?? []) {
+      const id = (event.payload.message as { id?: string } | undefined)?.id;
+      if (event.type === 'chat.message.created' && id) cursors.set(id, event.cursor);
+    }
+    const anchorCursor = cursors.get(anchor.id);
+    for (const msg of this.messages.values()) {
+      if (msg.conversationId !== conversationId || msg.accountId !== anchor.accountId || msg.direction !== 'outbound' || msg.senderRole !== 'agent' || msg.source !== 'human') continue;
+      const cursor = cursors.get(msg.id);
+      if (anchorCursor !== undefined && cursor !== undefined ? cursor > anchorCursor : Date.parse(msg.createdAt) >= Date.parse(anchor.createdAt)) return { ...msg, riskFlags: [...msg.riskFlags] };
+    }
+    return undefined;
+  }
   async listMessages(adminId: string, conversationId: string, query: MessageListQuery): Promise<MessageListResult> {
     const conversation = await this.getConversation(adminId, conversationId);
     if (!conversation) return { items: [], hasMore: false, latestCursor: 0, hasMoreHistory: false };
@@ -2512,6 +2574,31 @@ export class MemoryStore implements Store {
     const record: DeliveryRecord = { id: createId(), orderId: input.orderId, orderNo: input.orderNo, accountId: input.accountId, deliveryType: input.deliveryType, status: 'pending', idempotencyScope: input.idempotencyScope, idempotencyKey: input.idempotencyKey, attempt: input.attempt, trackingRef: input.trackingRef, createdAt: now, updatedAt: now };
     this.deliveryRecords.set(record.id, record);
     return structuredClone(record);
+  }
+  async transitionPendingDelivery(input: Parameters<Store['transitionPendingDelivery']>[0]): Promise<DeliveryRecord | undefined> {
+    if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
+    const order = this.orders.get(input.orderId);
+    const record = this.deliveryRecords.get(input.recordId);
+    if (!order || order.accountId !== input.accountId || !['pending', 'failed'].includes(order.deliveryStatus) ||
+        !record || record.orderId !== order.id || record.accountId !== input.accountId || record.status !== 'pending' ||
+        [...this.deliveryRecords.values()].some(r => r.orderId === order.id && ['running', 'unknown', 'succeeded'].includes(r.status))) return undefined;
+    const now = new Date().toISOString();
+    Object.assign(record, { status: input.target, updatedAt: now }, input.target === 'cancelled' ? { externalOutcome: 'known_failure', failureCode: 'CANCELLED_BY_ADMIN', failureMessage: '管理员取消交付' } : {});
+    Object.assign(order, { deliveryStatus: input.target === 'running' ? 'reserving' : 'cancelled', deliveryType: record.deliveryType, deliveryFailReason: undefined, updatedAt: now, configVersion: order.configVersion + 1 });
+    return structuredClone(record);
+  }
+  async completeKnownDelivery(input: Parameters<Store['completeKnownDelivery']>[0]): Promise<{ record: DeliveryRecord; order: OrderRecord }> {
+    if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
+    const record = this.deliveryRecords.get(input.recordId);
+    const order = this.orders.get(input.orderId);
+    const job = [...this.autoReplyOutbox.values()].find(row => row.id === input.outboxId);
+    if (!order || order.accountId !== input.accountId || !record || record.orderId !== order.id || record.status !== 'running' ||
+        !job || job.aggregateId !== order.id || job.operation !== 'order_delivery' || job.status !== 'processing' || job.leaseOwner !== input.workerId) throw new Error('DELIVERY_FINALIZATION_CONFLICT');
+    const now = new Date().toISOString();
+    Object.assign(record, { status: 'succeeded', externalOutcome: 'known_success', externalRef: input.externalRef, couponItemId: input.couponItemId, deliveredAt: now, updatedAt: now });
+    Object.assign(order, { deliveryStatus: 'delivered', deliveryFailReason: undefined, updatedAt: now, configVersion: order.configVersion + 1 });
+    Object.assign(job, { status: 'succeeded', externalOutcome: 'known_success', externalMessageRef: input.externalRef, lockedAt: undefined, leaseExpiresAt: undefined, leaseOwner: undefined, updatedAt: now });
+    return { record: structuredClone(record), order: this.enrichOrder(order) };
   }
   async updateDeliveryRecord(input: { adminId: string; id: string; status: DeliveryRecordStatus; externalOutcome?: 'known_success' | 'known_failure' | 'unknown'; externalRef?: string; couponItemId?: string; trackingRef?: string; deliveredAt?: string; failureCode?: string; failureMessage?: string }): Promise<DeliveryRecord | undefined> {
     const existing = this.deliveryRecords.get(input.id);

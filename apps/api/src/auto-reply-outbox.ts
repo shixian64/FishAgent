@@ -3,6 +3,7 @@ import type { AutoReplyOutboxRecord, ConversationRecord, Store } from './domain.
 import type { MessageService } from './messages.js';
 import type { AutoReplySendInput, AutoReplySender } from './auto-reply.js';
 import { digestJson } from './security.js';
+import { PRODUCT_AUTO_REPLY_DISABLED, isReplyDisabledForProduct } from './auto-reply-product-gate.js';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
 
 export const AUTO_REPLY_SEND_OUTBOX_SCOPE = 'auto_reply_send';
@@ -95,8 +96,9 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
         const payload = inputForPayload(current.payload);
         try { await this.assertRecipientAllowed(payload); } catch (error) {
           if (errorCode(error) === 'SYSTEM_USERS_CONFIG_UNAVAILABLE') continue;
-          if (errorCode(error) !== XIANYU_SYSTEM_USER_IGNORED) throw error;
-          await this.suppressRun({ ...input, reason: XIANYU_SYSTEM_USER_IGNORED });
+          const reason = errorCode(error);
+          if (reason !== XIANYU_SYSTEM_USER_IGNORED && reason !== PRODUCT_AUTO_REPLY_DISABLED) throw error;
+          await this.suppressRun({ ...input, reason });
           continue;
         }
         if (current.status === 'processing' && !leaseExpired(current)) continue;
@@ -140,11 +142,16 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
     if (!current || current.accountId !== input.accountId) throw new Error('CONVERSATION_NOT_FOUND');
     assertXianyuSystemUserPoolReady();
     if ([input.recipientRef, input.conversation.buyerRef, current.buyerRef].some(isXianyuSystemUser)) throw new Error(XIANYU_SYSTEM_USER_IGNORED);
+    // For old outbox rows without an exact inbound snapshot, check their captured product and current listing.
+    const saved = input.inboundProductRef ?? input.productRef;
+    const currentRef = input.inboundProductRef && input.conversation.itemRef === current.itemRef ? undefined : current.itemRef;
+    if (await isReplyDisabledForProduct(this.store, input.adminId, input.accountId, saved, currentRef))
+      throw new Error(PRODUCT_AUTO_REPLY_DISABLED);
   }
 
   private async handleSendFailure(id: string, error: unknown): Promise<void> {
     const code = errorCode(error), errorDigest = digestJson({ code });
-    if (code === XIANYU_SYSTEM_USER_IGNORED) await this.store.deadLetterAutoReplyOutbox({ id, workerId: this.workerId, errorCode: code, errorDigest });
+    if (code === XIANYU_SYSTEM_USER_IGNORED || code === PRODUCT_AUTO_REPLY_DISABLED) await this.store.deadLetterAutoReplyOutbox({ id, workerId: this.workerId, errorCode: code, errorDigest });
     else await this.store.retryAutoReplyOutbox({ id, workerId: this.workerId, errorCode: code, errorDigest, availableAt: new Date(Date.now() + this.retryDelayMs).toISOString() });
   }
 }
@@ -161,10 +168,11 @@ function payloadFor(input: AutoReplyOutboxSendInput): Record<string, unknown> {
     runId: input.runId,
     inboundMessageId: input.inboundMessageId,
     productRef: input.productRef,
+    inboundProductRef: input.inboundProductRef,
     riskFlags: input.riskFlags ?? [],
     segmentIndex: input.segmentIndex,
     segmentCount: input.segmentCount,
-    conversation: { id: input.conversation.id, accountId: input.conversation.accountId, buyerRef: input.conversation.buyerRef, externalConversationRef: input.conversation.externalConversationRef, buyerDisplayName: input.conversation.buyerDisplayName },
+    conversation: { id: input.conversation.id, itemRef: input.conversation.itemRef, accountId: input.conversation.accountId, buyerRef: input.conversation.buyerRef, externalConversationRef: input.conversation.externalConversationRef, buyerDisplayName: input.conversation.buyerDisplayName },
   };
 }
 
@@ -173,8 +181,8 @@ function inputForPayload(payload: Record<string, unknown>): AutoReplyOutboxSendI
   const conversationId = String(payload.conversationId ?? conversation.id ?? '');
   const accountId = String(payload.accountId ?? conversation.accountId ?? '');
   const recipientRef = String(payload.recipientRef ?? conversation.buyerRef ?? '');
-  const conversationRecord = { id: conversationId, accountId, buyerRef: String(conversation.buyerRef ?? recipientRef), externalConversationRef: String(conversation.externalConversationRef ?? conversationId), buyerDisplayName: typeof conversation.buyerDisplayName === 'string' ? conversation.buyerDisplayName : undefined } as ConversationRecord;
-  return { adminId: String(payload.adminId ?? ''), accountId, requestId: String(payload.requestId ?? ''), conversation: conversationRecord, recipientRef, text: String(payload.text ?? ''), mode: 'live', traceId: String(payload.traceId ?? ''), runId: typeof payload.runId === 'string' ? payload.runId : undefined, inboundMessageId: typeof payload.inboundMessageId === 'string' ? payload.inboundMessageId : undefined, productRef: typeof payload.productRef === 'string' ? payload.productRef : undefined, riskFlags: Array.isArray(payload.riskFlags) ? payload.riskFlags.filter((value): value is string => typeof value === 'string') : [], segmentIndex: typeof payload.segmentIndex === 'number' ? payload.segmentIndex : undefined, segmentCount: typeof payload.segmentCount === 'number' ? payload.segmentCount : undefined };
+  const conversationRecord = { id: conversationId, accountId, itemRef: typeof conversation.itemRef === 'string' ? conversation.itemRef : undefined, buyerRef: String(conversation.buyerRef ?? recipientRef), externalConversationRef: String(conversation.externalConversationRef ?? conversationId), buyerDisplayName: typeof conversation.buyerDisplayName === 'string' ? conversation.buyerDisplayName : undefined } as ConversationRecord;
+  return { adminId: String(payload.adminId ?? ''), accountId, requestId: String(payload.requestId ?? ''), conversation: conversationRecord, recipientRef, text: String(payload.text ?? ''), mode: 'live', traceId: String(payload.traceId ?? ''), runId: typeof payload.runId === 'string' ? payload.runId : undefined, inboundMessageId: typeof payload.inboundMessageId === 'string' ? payload.inboundMessageId : undefined, inboundProductRef: typeof payload.inboundProductRef === 'string' ? payload.inboundProductRef : undefined, productRef: typeof payload.productRef === 'string' ? payload.productRef : undefined, riskFlags: Array.isArray(payload.riskFlags) ? payload.riskFlags.filter((value): value is string => typeof value === 'string') : [], segmentIndex: typeof payload.segmentIndex === 'number' ? payload.segmentIndex : undefined, segmentCount: typeof payload.segmentCount === 'number' ? payload.segmentCount : undefined };
 }
 
 function leaseExpired(job: AutoReplyOutboxRecord): boolean { return !job.leaseExpiresAt || Date.parse(job.leaseExpiresAt) <= Date.now(); }
