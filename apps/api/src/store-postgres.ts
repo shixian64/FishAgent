@@ -8,6 +8,7 @@ import { beginPostgresCredentialLogin, writePostgresCredential, type ExplicitCre
 import type { AccountVerificationRisk, CredentialRefreshUpdate, VerificationRecoveryRequest } from './domain.js';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import type { ProductSyncWindow, ProductSyncWrite } from './domain.js';
+import type { DraftWrite, DescriptionDraft } from './listing-description.js';
 import { projectListing, listingChanged } from './product-sync-projection.js';
 import type { AccountListQuery, AccountListResult, AccountRecord, AccountScopeRecord, AgentSessionRecord, AdminRecord, AuditEventRecord, AutoReplyActivitySummary, AutoReplyAgentConfig, AutoReplyAgentConfigPatch, AutoReplyAgentConfigRecord, AutoReplyOutboxRecord, AutoReplyRepairPolicyBundle, AutoReplyRunDetailRecord, AutoReplyRunEventRecord, AutoReplyRunListItem, AutoReplyRunListQuery, AutoReplyRunListResult, AutoReplyRunRecord, AutoReplyRunUpdate, AutoReplyDecision, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyConversationContext, AutoReplyConversationListQuery, AutoReplyConversationListResult, AutoReplyMessageContext, AutoReplyMessageListQuery, AutoReplyMessageListResult, AutoReplyOrderContext, AutoReplyOrderListQuery, AutoReplyOrderListResult, AutoReplyProductContext, AutoReplyProductListQuery, AutoReplyProductListResult, AutoReplyProductLookup, ConversationEventRecord, ConversationListQuery, ConversationListResult, ConversationRecord, CouponAssetRecord, CouponBatchListQuery, CouponBatchListResult, CouponBatchMetadata, CouponBatchRecord, CouponBatchStatus, CouponBindingRecord, CouponItemRecord, CouponReservationPurpose, CouponReservationRecord, CredentialRecord, CredentialRefRecord, CredentialRefStatus, DeliveryRecord, DeliveryRecordStatus, IdempotencyRecord, InboundInboxRecord, InboundQuarantineRecord, LoginSessionRecord, MessageListQuery, MessageListResult, MessageRecord, ModelProviderRoutingRecord, ModelProviderRoutingMode, OrderListQuery, OrderListResult, OrderRecord, OrderSource, OrderUpsertResult, ProductAssetRecord, ProductAutomationBatchResult, ProductAutomationConfig, ProductAutomationConfigRecord, ProductKnowledgeBaseMessageRecord, ProductListQuery, ProductListResult, ProductPatch, ProductRecord, ProductSkuRecord, ProductStatus, RunEventRecord, RunRecord, RunStatus, SessionRecord, StepRecord, StepStatus, Store, WorkspaceConfirmationRecord, WorkspaceMessageRecord, WorkspaceMessageType, XianyuItemDetailPersistenceInput, XianyuOrderItem, XianyuProductItem, ProductUpsertResult, AutomationExecutionLedgerRecord } from './domain.js';
 import { autoReplyStageForStatus } from './domain.js';
@@ -94,6 +95,23 @@ function readDurationSeconds(config: Record<string, unknown>, secondsKey: string
 }
 
 export class PostgresStore implements Store {
+  async getDescriptionDraft(adminId: string, productId: string, itemId: string): Promise<DescriptionDraft | undefined> {
+    const {rows} = await this.pool.query<DescriptionDraft>(`select d.base_text as base,d.draft_text as text,d.revision
+      from products.listing_description_drafts d join products.products p on p.id=d.product_id and p.external_product_ref=d.item_id
+      where p.id=$2 and d.item_id=$3 and exists (select 1 from auth.account_scopes s where s.admin_id=$1 and s.account_id=p.account_id and s.status='active' and (s.expires_at is null or s.expires_at>now()))`,[adminId,productId,itemId]);
+    return rows[0];
+  }
+  async saveDescriptionDraft({adminId,productId,itemId,expected,base,text}: DraftWrite): Promise<DescriptionDraft | undefined> {
+    const eligible = `select p.id from products.products p where p.id=$2 and p.status='published' and p.external_product_ref=$3 and exists
+      (select 1 from auth.account_scopes s where s.admin_id=$1 and s.account_id=p.account_id and s.status='active' and (s.expires_at is null or s.expires_at>now())) for share of p`;
+    const stmt = expected === 0
+      ? `insert into products.listing_description_drafts(product_id,item_id,base_text,draft_text,revision) select id,$3,$4,$5,1 from eligible on conflict do nothing`
+      : `update products.listing_description_drafts set base_text=$4,draft_text=$5,revision=revision+1 where product_id in (select id from eligible) and item_id=$3 and revision=$6`;
+    const args: unknown[] = [adminId,productId,itemId,base,text];
+    if (expected !== 0) args.push(expected);
+    const {rows} = await this.pool.query<DescriptionDraft>(`with eligible as (${eligible}) ${stmt} returning base_text as base,draft_text as text,revision`,args);
+    return rows[0];
+  }
   readonly kind = 'postgres' as const;
   readonly pool: Pool;
   private toInvite(row: Row): import('./domain.js').InviteRecord { const usedAt=iso(row.used_at); const disabledAt=iso(row.disabled_at); const deletedAt=iso(row.deleted_at); const expiresAt=dateIso(row.expires_at); const status=deletedAt?'deleted':usedAt?'used':disabledAt||row.revoked_at?'disabled':Date.parse(expiresAt)<=Date.now()?'expired':'active'; return { id:String(row.id), codeHash:row.code_hash?String(row.code_hash):undefined, codeCiphertext:row.code_ciphertext?String(row.code_ciphertext):undefined, codePrefix:String(row.code_prefix), createdBy:String(row.created_by), requestKey:String(row.request_key), expiresAt, usedAt, usedBy:row.used_by?String(row.used_by):undefined, usedByEmail:row.used_by_email?String(row.used_by_email):undefined, usedByDisplayName:row.used_by_display_name?String(row.used_by_display_name):undefined, disabledAt, deletedAt, revokedAt:iso(row.revoked_at), createdAt:dateIso(row.created_at), status, accessStatus:inviteAccessStatus({disabledAt,revokedAt:iso(row.revoked_at),deletedAt,expiresAt}) }; }

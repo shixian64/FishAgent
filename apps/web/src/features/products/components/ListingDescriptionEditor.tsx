@@ -1,0 +1,97 @@
+import { useEffect, useState } from 'react';
+import type { ListingDescriptionApi, ListingDescriptionDraft } from '../api';
+import type { ProductVM } from '../types';
+import { toProductsMutationError } from '../controller';
+const errorMessage = (e:unknown) => e instanceof Error && e.name === 'ApiError' ? e.message : toProductsMutationError(e).message;
+
+type Remote = Awaited<ReturnType<ListingDescriptionApi['read']>>;
+const normalized = (s: string) => s.replace(/\r\n?/g, '\n');
+export function compareDescription(base: string, text: string, remote: string) {
+  if (normalized(remote) === normalized(text)) return 'matches';
+  return normalized(remote) === normalized(base) ? 'unchanged' : 'conflict';
+}
+export function ListingDescriptionEditor({product,api,onClose}:{product:ProductVM;api:ListingDescriptionApi;onClose:()=>void}) {
+  const itemId = product.externalProductRef!;
+  const [saved,setSaved] = useState<ListingDescriptionDraft|null>(null);
+  const [base,setBase] = useState<string|null>(null);
+  const [text,setText] = useState('');
+  const [remote,setRemote] = useState<Remote|null>(null);
+  const [busy,setBusy] = useState(true);
+  const [ready,setReady] = useState(false);
+  const [notice,setNotice] = useState('');
+  const [error,setError] = useState('');
+  const [retry,setRetry] = useState(0);
+  const dirty = base !== null && (text !== (saved?.text ?? base) || (saved !== null && saved.base !== base));
+  const read = async () => {
+    const live = await api.read(product.id);
+    if (live.itemId !== itemId) throw Error('商品编号已变更，请关闭重开');
+    return live;
+  };
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const local = await api.load(product.id);
+        if (!active) return;
+        if (local.itemId !== itemId) throw Error('商品编号已变更，请关闭重开');
+        setReady(true); setSaved(local.draft);
+        if (local.draft) { setBase(local.draft.base); setText(local.draft.text); }
+        const live = await api.read(product.id);
+        if (!active) return;
+        if (live.itemId !== itemId) throw Error('商品编号已变更，请关闭重开');
+        setRemote(live);
+        if (!local.draft) { setBase(live.description); setText(live.description); }
+      } catch(e) { if (active) setError(errorMessage(e)); }
+      finally { if (active) setBusy(false); }
+    })();
+    return () => {active = false;};
+  },[api,product.id,itemId,retry]);
+  async function action(fn:()=>Promise<void>) {
+    if (busy) return;
+    setBusy(true); setError(''); setNotice('');
+    try { await fn(); } catch(e) {setError(errorMessage(e));}
+    finally {setBusy(false);}
+  }
+  async function handoff(mode:'copy'|'file') {
+    if (!saved || dirty) return;
+    const current = await api.load(product.id);
+    if (current.itemId !== itemId || current.draft?.revision !== saved.revision) throw Error('草稿已被更新，请先复制需要保留的文字，关闭后重新打开。');
+    setRemote(null);
+    const live = await read(); setRemote(live);
+    const comparison = compareDescription(saved.base,saved.text,live.description);
+    if (comparison !== 'unchanged') { setNotice(comparison === 'matches' ? '原商品当前描述已与草稿一致，无需提交。' : '线上描述已变化，请先对照后再准备修改。'); return; }
+    if (mode === 'file' && !live.sellerVerified) throw Error('无法核实账号与卖家身份，不能导出辅助填写文件。可复制文案后由卖家手动核对。');
+    if (mode === 'copy') {
+      await navigator.clipboard.writeText(saved.text);
+      setNotice('已复制。请在闲鱼原商品的编辑页粘贴并保存，然后返回核对。');
+    } else {
+      const url = URL.createObjectURL(new Blob([JSON.stringify({format:'fishagent-listing-description-v1',itemId,base:saved.base,text:saved.text})],{type:'application/json'}));
+      const a=document.createElement('a'); a.href=url; a.download='listing-description-'+itemId+'.json'; a.click(); window.setTimeout(()=>URL.revokeObjectURL(url),30000);
+      setNotice('已导出辅助填写文件；在原商品编辑页点选描述框，用浏览器助手导入文件。仍须在闲鱼确认保存。');
+    }
+  }
+  const comparison = base !== null && remote ? compareDescription(base,text,remote.description) : null;
+  return <div className="products-detail-backdrop"><aside className="products-detail-panel" role="dialog" aria-modal="true" aria-label="编辑闲鱼描述">
+    <header><div><p className="eyebrow">原商品 · {itemId}</p><h2>编辑闲鱼描述</h2><p>{product.title}</p></div>
+    <button className="btn ghost" disabled={busy} onClick={()=>{if(!dirty || window.confirm('尚有未保存的修改，确定放弃？')) onClose();}}>关闭</button></header>
+    <div className="products-detail-body"><p>保存草稿只写入 FishAgent。当前使用闲鱼原生页面确认修改，不会发布新商品，也不会修改价格或图片。</p>
+    <details><summary>桌面辅助填写（可选）</summary><p><a download href="/downloads/fishagent-listing-helper.zip">下载 Chrome / Edge 助手</a>，解压后在浏览器扩展管理页加载该目录。导出文案文件，在闲鱼原商品编辑页点选描述框，再通过助手选择文件填写。若页面不支持，请使用复制方式。不要把含原文和修改稿的 JSON 发给他人。</p></details>
+    <section><h3>线上描述（最近一次读取）</h3><p style={{whiteSpace:'pre-wrap'}}>{remote ? remote.description || '（空描述）' : busy ? '读取中…' : '尚未取得线上原文'}</p>
+    {remote && <small>核对时间：{new Date(remote.checkedAt).toLocaleString()}</small>}</section>
+    {comparison === 'conflict' && <section role="alert"><strong>线上描述已变化，不能用旧版本直接覆盖。</strong><details><summary>查看草稿的原始基线</summary><p style={{whiteSpace:'pre-wrap'}}>{base}</p></details>
+    <button type="button" className="btn ghost" disabled={busy} onClick={()=>{if(remote && window.confirm('保留编辑区的文案，以当前线上描述作为新基线？')) {setBase(remote.description);setNotice('已采用新基线，请对照后保存草稿。');}}}>保留我的文案，采用线上新基线</button></section>}
+    <label>修改稿<textarea aria-label="修改稿" rows={9} style={{width:'100%'}} disabled={busy || base===null} value={text} maxLength={20000} onChange={e=>{setText(e.target.value);setNotice('');}}/></label>
+    <div className="products-toolbar-actions"><button className="btn primary" disabled={!ready || busy || base===null || !text.trim() || !dirty} onClick={()=>void action(async()=>{
+      const draft=await api.save(product.id,itemId,{base:base!,text,revision:saved?.revision ?? 0}); setSaved(draft); setNotice('草稿已保存到 FishAgent，尚未推送。');
+    })}>保存草稿</button>
+    <button className="btn ghost" disabled={busy || dirty || !saved} onClick={()=>void action(()=>handoff('copy'))}>复制待更新文案</button>
+    <button className="btn ghost" disabled={busy || dirty || !saved} onClick={()=>void action(()=>handoff('file'))}>导出辅助填写文件</button>
+    <a href={'https://www.goofish.com/item?id='+encodeURIComponent(itemId)} target="_blank" rel="noreferrer">打开闲鱼原商品 ↗</a>
+    <button className="btn ghost" disabled={busy} onClick={()=>{
+      if(!ready){setBusy(true);setError('');setRetry(i=>i+1);return;}
+      void action(async()=>{setRemote(null);const live=await read();setRemote(live);if(base===null){setBase(live.description);setText(live.description);}
+        if(saved && !dirty) setNotice(compareDescription(saved.base,saved.text,live.description)==='matches' ? '已核对：原商品线上描述与已保存的草稿一致。' : '已核对：线上描述尚未与已保存的草稿一致。');
+      });
+    }}>重新读取并核对</button></div>
+    {notice && <p role="status">{notice}</p>}{error && <p role="alert">{error}</p>}</div></aside></div>;
+}

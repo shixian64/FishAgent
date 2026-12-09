@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "FishAgent 闲鱼描述辅助填写",
+  "version": "1.0.0",
+  "description": "仅按需将已核对的文案填入原商品描述框。不会点击提交。",
+  "permissions": ["activeTab", "scripting"],
+  "action": { "default_popup": "popup.html" }
+}

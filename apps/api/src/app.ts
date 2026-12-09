@@ -1,3 +1,4 @@
+import { listingDescriptionProduct, readListingDescription, saveDescriptionDraft } from './listing-description.js';
 import { isRoutineAudit } from './record-retention-policy.js';
 import { VerificationRuntime, type VerificationRuntimeOptions } from './verification-runtime.js';
 import { accountOverviews } from './account-overview.js';
@@ -1644,6 +1645,16 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     return undefined;
   }
 
+  const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read))?$/);
+  if (descriptionMatch && (ctx.method === 'GET' && !descriptionMatch[2] || ctx.method === 'POST')) {
+    response.setHeader('Cache-Control','private, no-store');
+    const adminId = authContext.admin.id;
+    const p = await listingDescriptionProduct(runtime.store, adminId, decodeURIComponent(descriptionMatch[1]));
+    if (ctx.method === 'GET') return success(ctx, { itemId: p.externalProductRef, draft: await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef) ?? null });
+    return mutation(runtime, ctx, authContext, p.accountId, async () => success(ctx, descriptionMatch[2]
+      ? await readListingDescription(runtime.store, runtime.xianyu, adminId, p)
+      : await saveDescriptionDraft(runtime.store, adminId, p, ctx.body)));
+  }
   const productDetailMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/(?:xianyu-detail|detail)(?:\/refresh)?$/);
   if (productDetailMatch && (ctx.method === 'GET' || ctx.method === 'POST')) {
     const productId = decodeURIComponent(productDetailMatch[1]);

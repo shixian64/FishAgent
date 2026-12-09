@@ -7,7 +7,15 @@ export interface ProductsApiTransport {
   patch?<T>(path: string, body?: unknown, init?: RequestInit): Promise<T>;
 }
 
+export interface ListingDescriptionDraft { base: string; text: string; revision: number }
+export interface ListingDescriptionApi {
+  load(id: string): Promise<{itemId: string; draft: ListingDescriptionDraft | null}>;
+  read(id: string): Promise<{itemId: string; description: string; sellerVerified: boolean; checkedAt: string}>;
+  save(id: string, itemId: string, draft: ListingDescriptionDraft): Promise<ListingDescriptionDraft>;
+}
+
 export interface ProductsApi {
+  listingDescription?: ListingDescriptionApi;
   list(filters?: ProductFilters): Promise<ProductsPageVM>;
   getDetail(productId: string): Promise<ProductVM>;
   getXianyuDetail(productId: string): Promise<XianyuItemDetailVM>;
@@ -400,7 +408,14 @@ function toProductKnowledgeBaseAction(payload: ProductKnowledgeBaseActionPayload
 }
 
 export function createProductsApi(transport: ProductsApiTransport): ProductsApi {
+  const listingPath = (id: string) => '/api/v1/products/' + encodeURIComponent(id) + '/listing-description';
+  const listingPost = async <T>(path: string, body?: unknown): Promise<T> => unwrapEnvelope(await requireTransportMethod(transport, 'post')<ApiEnvelope<T>>(path, body, {headers:{'Idempotency-Key':idempotencyKey('listing-description')}}));
   return {
+    listingDescription: {
+      async load(id) { return unwrapEnvelope(await transport.get<ApiEnvelope<{itemId:string;draft:ListingDescriptionDraft|null}>>(listingPath(id))); },
+      read: id => listingPost(listingPath(id) + '/read'),
+      save: (id,itemId,draft) => listingPost(listingPath(id), {itemId,...draft}),
+    },
     async list(filters = {}) {
       const payload = await transport.get<ProductsPayload | ApiEnvelope<ProductsPayload>>(`/api/v1/products${queryString(filters)}`);
       return toPage(unwrapEnvelope(payload));

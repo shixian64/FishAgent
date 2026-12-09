@@ -1444,6 +1444,8 @@ export interface AccountVerificationRisk {
 }
 
 export interface Store {
+  getDescriptionDraft(adminId: string, productId: string, itemId: string): Promise<import('./listing-description.js').DescriptionDraft | undefined>;
+  saveDescriptionDraft(input: import('./listing-description.js').DraftWrite): Promise<import('./listing-description.js').DescriptionDraft | undefined>;
   kind: 'memory' | 'postgres';
   withOutboundConversationLock<T>(accountId: string, conversationRef: string, work: () => Promise<T>): Promise<T>;
   withVerifiedPartialDeliveryPlan<T>(input: { accountId: string; orderNo: string; executionKey: string; reservationId: string }, work: () => Promise<T>): Promise<T>;

@@ -6,6 +6,7 @@ import { purgeMemoryAccount } from './account-purge-memory.js';
 import type { AccountDeletionCleanup } from './account-purge-postgres.js';
 import { inviteAccessStatus } from './invite-access.js';
 import type { ProductSyncWindow, ProductSyncWrite } from './domain.js';
+import type { DraftWrite, DescriptionDraft } from './listing-description.js';
 import { projectListing, listingChanged } from './product-sync-projection.js';
 import type { AccountListQuery, AccountListResult, AccountRecord, AccountScopeRecord, AdminRecord, AuditEventRecord, AutoReplyActivitySummary, AutoReplyAgentConfig, AutoReplyAgentConfigPatch, AutoReplyAgentConfigRecord, AutoReplyOutboxRecord, AutoReplyRepairPolicyBundle, AutoReplyRunDetailRecord, AutoReplyRunEventRecord, AutoReplyRunListItem, AutoReplyRunListQuery, AutoReplyRunListResult, AutoReplyRunRecord, AutoReplyRunUpdate, AutoReplyDecision, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyConversationContext, AutoReplyConversationListQuery, AutoReplyConversationListResult, AutoReplyMessageContext, AutoReplyMessageListQuery, AutoReplyMessageListResult, AutoReplyOrderContext, AutoReplyOrderListQuery, AutoReplyOrderListResult, AutoReplyProductContext, AutoReplyProductListQuery, AutoReplyProductListResult, AutoReplyProductLookup, ConversationEventRecord, ConversationListQuery, ConversationListResult, ConversationRecord, CouponAssetRecord, CouponBatchListQuery, CouponBatchListResult, CouponBatchMetadata, CouponBatchRecord, CouponBatchStatus, CouponBindingRecord, CouponItemRecord, CouponReservationItemRecord, CouponReservationPurpose, CouponReservationRecord, CredentialRecord, CredentialRefRecord, CredentialRefStatus, DeliveryRecord, DeliveryRecordStatus, DeliveryStatus, IdempotencyRecord, InboundInboxRecord, InboundQuarantineRecord, LoginSessionRecord, MessageListQuery, MessageListResult, MessageRecord, ModelProviderRoutingRecord, ModelProviderRoutingMode, OrderListQuery, OrderListResult, OrderRecord, OrderSource, OrderUpsertResult, ProductAutomationBatchResult, ProductAutomationConfig, ProductAutomationConfigRecord, ProductKnowledgeBaseMessageRecord, ProductListQuery, ProductListResult, ProductPatch, ProductRecord, ProductStatus, SessionRecord, Store, XianyuItemDetailPersistenceInput, XianyuOrderItem, XianyuProductItem, ProductUpsertResult, AutomationExecutionLedgerRecord } from './domain.js';
 import { autoReplyStageForStatus } from './domain.js';
@@ -114,6 +115,21 @@ function cloneRepairPolicy(bundle: AutoReplyRepairPolicyBundle): AutoReplyRepair
 }
 
 export class MemoryStore implements Store {
+  private readonly listingDescriptionDrafts = new Map<string, DescriptionDraft>();
+  async getDescriptionDraft(adminId: string, productId: string, itemId: string) {
+    const p = await this.getProduct(adminId, productId);
+    if (p?.externalProductRef !== itemId) return undefined;
+    return structuredClone(this.listingDescriptionDrafts.get(productId + ':' + itemId));
+  }
+  async saveDescriptionDraft({adminId, productId, itemId, expected, base, text}: DraftWrite) {
+    const p = await this.getProduct(adminId, productId);
+    if (p?.status !== 'published' || this.products.get(productId)?.externalProductRef !== itemId) return undefined;
+    const key = productId + ':' + itemId;
+    if ((this.listingDescriptionDrafts.get(key)?.revision ?? 0) !== expected) return undefined;
+    const draft = {base, text, revision: expected + 1};
+    this.listingDescriptionDrafts.set(key, draft);
+    return { ...draft };
+  }
   private readonly credentialLoginClaims = new Map<string, { loginSessionId: string; reservationId: string; generation: number; until: number }>();
   readonly kind = 'memory' as const;
   private readonly artifactWrites = new Map<string, Set<Promise<unknown>>>();
