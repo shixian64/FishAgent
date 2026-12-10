@@ -19,11 +19,40 @@ export function bindListing(value:unknown, s:Scope): Binding | undefined {
   return value as Binding;
 }
 
+type Caps={preview:boolean;write:boolean};
+let cached: {expires:number;result:Promise<Caps>} | undefined;
+function capabilities(): Promise<Caps> {
+  const now=Date.now();
+  if(cached && cached.expires>now) return cached.result;
+  const result=new Promise<Caps>(resolve=>{
+    execFile('/usr/bin/python3',['-I','-B','/app/xgj/check_runtime.py'],{
+      env:{LANG:'C.UTF-8',HOME:'/var/lib/fishagent'},timeout:4000,maxBuffer:2048,encoding:'utf8'
+    },(err,stdout)=>{
+      if(!err) try {
+        const v=JSON.parse(stdout);
+        if(v.preview===true) {resolve({preview:true,write:v.write===true});return;}
+      } catch { /* invalid response: keep feature disabled */ }
+      resolve({preview:false,write:false});
+    });
+  });
+  cached={expires:now+10000,result};
+  return result;
+}
+
+export function usableBinding(binding:Binding | undefined,caps:Caps):Binding | undefined {
+  if(!binding || !caps.preview) return;
+  // A missing journal must not grant write permits, nor disable read-only mapping checks.
+  return caps.write ? binding : {...binding,writeItems:[]};
+}
+
 export async function previewBinding(scope:Scope) {
   if (process.env.XGJ_WEB_PREVIEW !== '1' || scope.role !== 'admin') return;
   try {
     const raw=await readFile('/run/secrets/fishagent-xgj.json','utf8');
-    if (raw.length <= 131072) return bindListing(JSON.parse(raw),scope);
+    if (raw.length <= 131072) {
+      const binding=bindListing(JSON.parse(raw),scope);
+      if(binding) return usableBinding(binding,await capabilities());
+    }
   } catch { /* absent or invalid: feature stays disabled */ }
 }
 

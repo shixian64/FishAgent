@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixture } from './invite-registration/test-support.mjs';
-import { reconcileXgjDraft, applyXgjDraft, bindListing, previewXgjDraft } from '../src/xgj-description-preview.ts';
+import { reconcileXgjDraft, applyXgjDraft, usableBinding, bindListing, previewXgjDraft } from '../src/xgj-description-preview.ts';
 
 for(const kind of ['memory','postgres']) test('bound description write and reconciliation ('+kind+')',{skip:kind==='postgres'&&!process.env.INVITE_TEST_DATABASE_URL},async t=>{
   const f=await fixture(kind); t.after(()=>f.close());
@@ -90,4 +90,13 @@ for(const kind of ['memory','postgres']) test('bound description write and recon
     return {state:'matched',itemId,revision:1};
   };
   assert.equal((await request('/xgj-preview',body)).body.error.code,'DESCRIPTION_DRAFT_CONFLICT');
+});
+
+test('missing Python disables the editor; missing durable storage downgrades to read-only',()=>{
+  const b={adminId:'admin',accountId:'account',appId:'4',authorizeId:'3',secret:'fixture',
+    products:{'1':'2'},writeItems:['1']};
+  assert.equal(usableBinding(b,{preview:false,write:false}),undefined);
+  assert.deepEqual(usableBinding(b,{preview:true,write:false}).writeItems,[]);
+  assert.deepEqual(b.writeItems,['1']);
+  assert.equal(usableBinding(b,{preview:true,write:true}),b);
 });

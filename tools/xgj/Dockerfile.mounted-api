@@ -1,0 +1,10 @@
+# Optional derivative for a Debian-based mounted API whose existing runtime lacks Python.
+# Keep its entrypoint, working directory, browser, user and configured namespace.
+# The operator must select the exact local base image; never retag or replace it.
+ARG FISHAGENT_BASE_IMAGE
+FROM ${FISHAGENT_BASE_IMAGE}
+RUN test "$(id -u)" = 0 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends python3 \
+    && /usr/bin/python3 -I -B -c "import sqlite3, ssl" \
+    && rm -rf /var/lib/apt/lists/*

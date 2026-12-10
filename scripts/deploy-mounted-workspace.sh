@@ -75,6 +75,17 @@ for ((i=0;i<45;i++)); do
   sleep 2
 done
 (( ready )) && probe "$PUBLIC_BASE_URL/readyz" || exit 1
+# A healthy API does not prove its optional product editor can execute Python or
+# retain the operation journal. Never advertise the new web bundle on a broken opt-in.
+"${dc[@]}" exec -T api node -e '
+  const read=process.env.XGJ_WEB_PREVIEW==="1", write=process.env.XGJ_WEB_WRITE==="1";
+  if(!read && !write) process.exit(0);
+  if(write && !read) {console.error("XGJ write requires preview");process.exit(1);}
+  const {spawnSync}=require("node:child_process");
+  const p=spawnSync("/usr/bin/python3",["-I","-B","/app/xgj/check_runtime.py",...(write?["--require-write"]:[])],
+    {stdio:"inherit",timeout:5000,env:{LANG:"C.UTF-8",HOME:"/var/lib/fishagent"}});
+  if(p.error) console.error("XGJ runtime preflight failed: check Python and helper mounts");
+  process.exit(p.status===0?0:1);'
 "${dc[@]}" up -d --no-deps --no-build --pull never --force-recreate web
 for ((i=0;i<25;i++)); do
   if [[ "$(curl --connect-timeout 4 --max-time 10 -fsS "$PUBLIC_BASE_URL/release-sha.txt?release=$RELEASE_SHA")" == "$RELEASE_SHA" ]]; then break; fi

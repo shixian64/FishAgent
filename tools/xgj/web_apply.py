@@ -7,6 +7,7 @@ from contextlib import closing
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from check_runtime import inspect, mount_options
 from edit_listing import Guard, journal, listing_draft, submit, verify
 from hashlib import sha256
 
@@ -54,8 +55,8 @@ def reconcile(request, db, check=verify):
 def main():
     try:
         directory = Path.home() / ".fishagent-xgj"
-        if str(directory) != "/var/lib/fishagent/.fishagent-xgj" or not any(
-                line.split()[4] == str(directory) for line in Path("/proc/self/mountinfo").read_text().splitlines()):
+        if str(directory) != "/var/lib/fishagent/.fishagent-xgj" or not inspect(
+                mount_options(Path("/proc/self/mountinfo").read_text().splitlines()))["write"]:
             raise Guard("durable journal mount required")
         raw = sys.stdin.buffer.read(262145)
         if len(raw) > 262144:

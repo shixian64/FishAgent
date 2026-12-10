@@ -69,6 +69,16 @@ python tools/xgj/find_listing.py --authorize-id 授权店铺编号 --item-id 原
 
 在仓库根目录用独立测试库设置 `INVITE_TEST_DATABASE_URL`（测试用户须可创建/清理测试数据库）。PowerShell 设置 `$env:LISTING_XGJ_E2E='1'` 后运行 `node --import tsx apps/web/scripts/e2e-listing-republish.mjs`；再设置 `$env:REPUBLISH_E2E_LOST_ACK='1'` 运行同一命令，即为丢回执场景。无需生产密钥，勿使用业务数据库。
 
+### 首台服务器的挂载式部署：不要直接套用标准 Compose
+
+2026-12-10 只读检查：现有 API 是 `fishagent-browser:local`（Debian 12），与 worker/web 共享既有网络命名空间方案，源码来自 `/workspace`。该 API 容器当时没有 Python 3、`/app/xgj`、私有绑定或持久操作卷。因此 **只切换 FishAgent 源码或使用标准 Compose 的相对路径都不能开通管家写入**。未修改线上容器或出入口。
+
+- 使用挂载式发布时保留原运维 `compose.yaml`、现有网络、入口、出口、浏览器目录和数据库；不要启动第二套 `compose.prod.yml`。如需 Python，`tools/xgj/Dockerfile.mounted-api` 是基于既有 Debian API 镜像的可选派生模板。需由运维固定当前 base 镜像版本、另取新标签并单独验证，再仅为 API 指定新镜像；不要在运行容器临时 apt install，不要覆盖旧标签。本次未构建或切换镜像。
+- 在运维 Compose 的 **api** 服务持久声明：把发布后 **live src 下**的 `tools/xgj` 单独只读挂载到 `/app/xgj`（不是把 `/workspace` 改成可写）；把源码树外的私有绑定文件单独只读挂载到 `/run/secrets/fishagent-xgj.json`。确认这些路径存在，不允许 Docker 为错误路径自动创建空目录。先仅设置 `XGJ_WEB_PREVIEW=1`。核对真实商品授权成功前，不启用写。
+- 启用写入还需要同一 API 固定挂载原有持久卷到 `/var/lib/fishagent/.fishagent-xgj`、启用 `XGJ_WEB_WRITE=1` 并为商品设置 `writeItems`。不要用 tmpfs、容器可写层或另一个新卷代替原卷。
+- **只读预检**（不访问平台、不读密钥内容、不创建或修改操作库）：在目标 API 容器内执行 `/usr/bin/python3 -I -B /app/xgj/check_runtime.py`；如计划启用写，加 `--require-write`。按退出码判断所选模式是否可用。缺少 Python 时命令本身就会失败。预检通过只代表运行时条件，不证明绑定内容正确、店铺有权益或真实商品可改。
+- 页面只对运行条件满足的功能签发许可；缺操作卷可预览但不能写。挂载式发布脚本在新 API 健康后、发布新网页前复查显式启用的模式，预检失败进入原回滚流程。运维 Compose 与镜像调整应预先独立验证并保留旧配置；代码发布回滚不会替你回滚运维配置或业务数据库。
+
 ## 原链接编辑工具（开发分支 CLI，不是商品页按钮）
 
 适用场景：只有一个发布店铺条目的在售商品，且授权店铺能精确映射到原闲鱼链接。已实现标题、描述的部分更新；价格以**分**为单位，只有详情明确返回空的 `sku_items` 才允许改价。接口未返回规格字段也不猜。工具不发送 SKU、库存或图片。
