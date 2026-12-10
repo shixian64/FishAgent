@@ -1,5 +1,5 @@
 import { AccountContextState } from '../../../app/AccountContextState';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import type { AccountsApi } from '../../accounts/api';
 import { useAccountContext } from '../../../app/account-context';
 import { createMockProductsApi, type ProductsApi } from '../api';
@@ -91,6 +91,23 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
 
   const products = controller.state.data?.items ?? EMPTY_PRODUCTS;
   const pageData = controller.state.data;
+  // Selection belongs to one list view, not the whole account. Changing the
+  // query must not leave invisible targets behind (even if rows overlap).
+  useLayoutEffect(() => {
+    setSelectedProductIds(previous => previous.length ? [] : previous);
+    setBatchOpen(false);
+  }, [controller.filters]);
+
+  useLayoutEffect(() => {
+    if (controller.state.phase === 'loading' || !selectedProductIds.length) return;
+    const visible = new Set(products.map(product => product.id));
+    const kept = selectedProductIds.filter(id => visible.has(id));
+    if (kept.length !== selectedProductIds.length) {
+      setSelectedProductIds(kept);
+      // Never silently shrink the target set of an already-open confirmation.
+      setBatchOpen(false);
+    }
+  }, [controller.state.phase, products, selectedProductIds]);
   const contextMissing = !accountsLoading && !accountsError && !currentAccountId;
 
   useEffect(() => {
@@ -158,7 +175,7 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
   return (
     <section className="page-stack products-domain" data-products-domain>
       <article className="card panel products-panel">
-        <ProductToolbar currentAccount={currentAccount} contextLoading={accountsLoading} contextError={accountsError} contextMissing={contextMissing} filters={controller.filters} phase={controller.state.phase} continuing={Boolean(syncCursor)} syncing={controller.mutation.phase === 'saving'} selectedCount={selectedProductIds.length} onKeywordChange={controller.setKeyword} onStatusChange={(status) => controller.setFilters((previous) => ({ ...previous, status, page: 1 }))} onRefresh={controller.reload} onSync={async () => {
+        <ProductToolbar currentAccount={currentAccount} contextLoading={accountsLoading} contextError={accountsError} contextMissing={contextMissing} filters={controller.filters} phase={controller.state.phase} continuing={Boolean(syncCursor)} syncing={controller.mutation.phase === 'saving'} selectedCount={controller.state.phase === 'success' ? selectedProductIds.length : 0} onKeywordChange={controller.setKeyword} onStatusChange={(status) => controller.setFilters((previous) => ({ ...previous, status, page: 1 }))} onRefresh={controller.reload} onSync={async () => {
           if (!currentAccountId) return;
           setSyncToast(null);
           const result = await controller.syncFromXianyu(currentAccountId, syncCursor);
@@ -183,7 +200,7 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
       {automationErrorToast && <Toast message={automationErrorToast} tone="error" onDismiss={() => setAutomationErrorToast(null)} />}
       {syncToast && <Toast message={syncToast.message} tone={syncToast.tone} onDismiss={() => setSyncToast(null)} />}
       <AutomationDrawer open={Boolean(automationProductId)} product={products.find((product) => product.id === automationProductId) ?? null} accountLabel={currentAccount?.displayName ?? '当前账号'} config={automationController.config} coupons={automationController.coupons} loadPhase={automationController.loadPhase} savePhase={automationController.savePhase} error={automationController.error} draft={automationProductId ? automationDrafts[`${currentAccountId ?? 'unknown'}:${automationProductId}`] ?? null : null} onClose={(draft) => { if (automationProductId && draft) setAutomationDrafts((previous) => ({ ...previous, [`${currentAccountId ?? 'unknown'}:${automationProductId}`]: draft })); setAutomationProductId(undefined); }} onSave={async (input) => { const result = await automationController.save(input); if (result) { await controller.reload(); if (automationProductId) setAutomationDrafts((previous) => { const next = { ...previous }; delete next[`${currentAccountId ?? 'unknown'}:${automationProductId}`]; return next; }); setAutomationNotice('商品自动化配置已保存'); setAutomationProductId(undefined); } return result; }} />
-      <BatchAutomationDialog open={batchOpen} productIds={selectedProductIds} error={automationController.error} onCancel={() => setBatchOpen(false)} onSave={async (input) => { const result = await automationController.saveBatch(input); if (result) { setAutomationNotice(`已保存 ${result.updatedCount} 件商品的自动化规则`); setBatchOpen(false); setSelectedProductIds([]); await controller.reload(); } return result; }} />
+      <BatchAutomationDialog open={batchOpen} productIds={selectedProductIds} products={products} error={automationController.error} onCancel={() => setBatchOpen(false)} onSave={async (input) => { const result = await automationController.saveBatch(input); if (result) { setAutomationNotice(`已保存 ${result.updatedCount} 件商品的自动化规则`); setBatchOpen(false); setSelectedProductIds([]); await controller.reload(); } return result; }} />
       {accountsError && <div className="products-inline-error" role="alert">账号上下文加载失败：{accountsError}</div>}
     </section>
   );

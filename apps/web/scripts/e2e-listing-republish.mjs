@@ -57,7 +57,10 @@ try {
   const btn=(name)=>'Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==='+JSON.stringify(name)+')';
   const click=async(name)=>{await until(()=>run('(()=>{const b='+btn(name)+';if(!b||b.disabled)return false;b.click();return true})()'),name)};
   const fill=async(selector,value)=>run('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
-  if(process.env.BATCH_REPRICE_E2E==='1'){
+  if(process.env.BATCH_SELECTION_E2E==='1'){
+    const {batchSelectionScenario}=await import('./batch-selection-scenario.mjs');
+    await batchSelectionScenario({f,a,ac,old,send,run,click,fill,until});
+  } else if(process.env.BATCH_REPRICE_E2E==='1'){
     const second=await f.runtime.store.createProduct({adminId:a.id,accountId:ac.id,status:'published',externalProductRef:'11124',title:'第二件',priceMinor:5000});
     const ids=[old.id,second.id];
     for(const [i,id] of ids.entries()) await f.runtime.productAutomation.update({adminId:a.id,productId:id,expectedConfigVersion:1,
@@ -66,7 +69,7 @@ try {
     const select=async selector=>until(()=>run('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');if(!el||el.disabled)return false;el.click();return true})()'),selector);
     const save='[data-testid=save-batch-automation]', target='input[inputmode=decimal]';
     async function openBatch(){
-      await select('[aria-label=选择全部商品]');await select('[data-testid=batch-automation]');
+      await select('[aria-label=选择本页全部商品]');await select('[data-testid=batch-automation]');
       assert.equal(await run('document.querySelector('+JSON.stringify(save)+').disabled'),true);
       await select('[aria-label=应用拍下未付款自动改价]');
     }

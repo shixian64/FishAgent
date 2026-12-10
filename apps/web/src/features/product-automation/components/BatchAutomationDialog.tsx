@@ -9,11 +9,19 @@ const rules: Array<{ key: AutomationRuleKey; title: string; description: string 
   { key: 'review', title: '超时未评价求评价', description: '保留各商品的等待时间、提醒次数和文案。' },
 ];
 
-export function BatchAutomationDialog({ open, productIds, onCancel, onSave, error }: { open: boolean; productIds: string[]; onCancel: () => void; onSave: (input: ProductAutomationBatchUpdate) => void | Promise<unknown>; error?: string | null }) {
-  return open ? <BatchAutomationForm productIds={productIds} onCancel={onCancel} onSave={onSave} error={error} /> : null;
+interface BatchFormProps {
+  productIds: string[];
+  products?: ReadonlyArray<{ id: string; title: string; externalProductRef?: string }>;
+  onCancel: () => void;
+  onSave: (input: ProductAutomationBatchUpdate) => void | Promise<unknown>;
+  error?: string | null;
 }
 
-function BatchAutomationForm({ productIds, onCancel, onSave, error }: Omit<Parameters<typeof BatchAutomationDialog>[0], 'open'>) {
+export function BatchAutomationDialog({ open, ...props }: BatchFormProps & { open: boolean }) {
+  return open ? <BatchAutomationForm {...props} /> : null;
+}
+
+function BatchAutomationForm({ productIds, products, onCancel, onSave, error }: BatchFormProps) {
   const [price,setPrice] = useState('');
   const [apply, setApply] = useState<Record<AutomationRuleKey, boolean>>({ delivery: false, reprice: false, gift: false, review: false });
   const [enabled, setEnabled] = useState<Record<AutomationRuleKey, boolean>>({ delivery: false, reprice: false, gift: false, review: false });
@@ -48,6 +56,10 @@ function BatchAutomationForm({ productIds, onCancel, onSave, error }: Omit<Param
         <button className="icon-button" type="button" aria-label="关闭批量配置" disabled={saving} onClick={onCancel}>×</button>
       </header>
       <div className="batch-automation-body">
+        {products && <details><summary>查看本次操作的 {productIds.length} 件商品</summary>
+          <ul>{products.filter(product => productIds.includes(product.id)).map(product =>
+            <li key={product.id}>{product.title} · {product.externalProductRef || product.id}</li>)}</ul>
+        </details>}
         {(localError || error) && <div className="automation-error" role="alert">{error ?? localError}</div>}
         {rules.map(rule => <div className="batch-rule-row" key={rule.key}>
           <InputField className="batch-apply-checkbox" type="checkbox" aria-label={`应用${rule.title}`} disabled={saving} checked={apply[rule.key]}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createMockProductsApi, type ProductsApi } from './api';
 import type { ProductDetailState, ProductDraftInput, ProductDraftPatch, ProductFilters, ProductSyncResultVM, ProductMutationError, ProductsLoadError, ProductsQueryState, ProductVM, XianyuDetailState } from './types';
 import type { ProductPublishFormValues } from './product-publish';
@@ -113,13 +113,17 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
   const requestId = useRef(0);
   const detailRequestId = useRef(0);
   const xianyuDetailRequestId = useRef(0);
-  const filtersKey = useMemo(() => JSON.stringify(filters), [filters]);
+  // Mutations may finish after the operator has changed search, sort or page.
+  // A retained reload callback must use the currently committed query.
+  const listQuery = useRef<{ api: ProductsApi; filters: ProductFilters } | null>(null);
 
   const reload = useCallback(async () => {
+    const query = listQuery.current;
+    if (!query) return;
     const currentRequest = ++requestId.current;
     setState((previous) => ({ ...previous, phase: 'loading', error: null }));
     try {
-      const data = await productsApi.list(filters);
+      const data = await query.api.list(query.filters);
       if (currentRequest !== requestId.current) return;
       setState(previous => ({ phase: data.items.length === 0 ? 'empty' : 'success', data: { ...data, items: mergeProductRows(data.items, previous.data?.items ?? []) }, error: null }));
     } catch (error) {
@@ -127,9 +131,13 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
       const normalized = toProductsLoadError(error);
       setState({ phase: normalized.code === 'FORBIDDEN' ? 'forbidden' : 'error', data: null, error: normalized });
     }
-  }, [filters, productsApi]);
+  }, []);
 
-  useEffect(() => { void reload(); }, [filtersKey, reload]);
+  useLayoutEffect(() => {
+    listQuery.current = { api: productsApi, filters };
+    void reload();
+    return () => { listQuery.current = null; requestId.current++; };
+  }, [productsApi, filters, reload]);
 
   const openProduct = useCallback(async (productId: string) => {
     const currentRequest = ++detailRequestId.current;
