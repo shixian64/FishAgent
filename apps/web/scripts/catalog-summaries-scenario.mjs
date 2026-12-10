@@ -34,6 +34,17 @@ export async function catalogSummariesScenario({f,a,ac,old,send,run,fill,until})
   assert.equal(await run('window.summaryReads.calls'),before,'reply toggle must not refetch unrelated rules');
   assert.ok(await run('window.summaryReads.peak<=4'),'list reads are bounded');
 
+  const previous=await f.runtime.store.getProduct(a.id,old.id);
+  const changed=await f.runtime.store.updateProduct({adminId:a.id,productId:old.id,expectedConfigVersion:previous.configVersion,patch:{knowledgeBase:'另一个窗口刚保存'}});
+  await run(button+'.click()');
+  await until(()=>run('document.querySelector(".products-inline-error") && !'+button+'.disabled'),'stale toggle rejected');
+  assert.equal((await f.runtime.store.getProduct(a.id,old.id)).configVersion,changed.configVersion,'conflicting write must not be replayed automatically');
+  assert.ok(await run('document.body.innerText.includes("另一个窗口刚保存")'),'affected row shows the latest product without refreshing the whole catalog');
+  await run(button+'.click()');
+  await until(()=>run(button+'?.getAttribute("aria-checked")==="false"'),'operator retries using refreshed version');
+  assert.equal((await f.runtime.store.getProduct(a.id,old.id)).autoReplyEnabled,false);
+  assert.equal(await run('window.summaryReads.calls'),before,'resolving a conflict does not reload other rows');
+
   await run('window.summaryReads.holdNext=true; document.querySelector("[data-testid=refresh-products]").click()');
   try {
     await until(()=>run('window.summaryReads.calls===16 && window.summaryReads.active===1'),'refresh processed unblocked rows');

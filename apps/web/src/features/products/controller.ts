@@ -254,19 +254,35 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
       return null;
     }
   }, [productsApi, reload]);
+  // Apply a single product read/write receipt without invalidating unrelated rows
+  // or resurrecting a product that is no longer in the current search.
+  const applyProductSnapshot = useCallback((saved: ProductVM) => {
+    setState(current => current.data ? {
+      ...current, data: { ...current.data, items: current.data.items.map(row =>
+        row.id === saved.id && row.configVersion <= saved.configVersion ? saved : row) },
+    } : current);
+    setDetail(current => current.data?.id === saved.id && current.data.configVersion <= saved.configVersion ? { ...current, data: saved } : current);
+  }, []);
   const setAutoReplyEnabled = useCallback(async (product: ProductVM, enabled: boolean) => {
     setReplyWriteError(null);
     try {
       const saved = await productsApi.setAutoReplyEnabled(product.id, { accountId: product.accountId, configVersion: product.configVersion, enabled });
-      setState((current) => current.data ? {
-        ...current, data: { ...current.data, items: current.data.items.map((row) => row.id === saved.id && row.configVersion <= saved.configVersion ? saved : row) },
-      } : current);
-      setDetail((current) => current.data?.id === saved.id && current.data.configVersion <= saved.configVersion ? { ...current, data: saved } : current);
+      applyProductSnapshot(saved);
     } catch (error) {
       const failure = toProductsMutationError(error);
-      setReplyWriteError(`「${product.title}」自动回复未保存：${failure.code === 'VERSION_CONFLICT' ? '商品已被更新，请刷新列表后重试。' : failure.message}`);
+      let message = failure.message;
+      if (failure.code === 'VERSION_CONFLICT') {
+        try {
+          const latest = await productsApi.getDetail(product.id);
+          applyProductSnapshot(latest);
+          message = '商品已被更新，已重新读取当前状态，请核对开关。';
+        } catch {
+          message = '商品已被更新，读取最新状态失败，请刷新列表后重试。';
+        }
+      }
+      setReplyWriteError(`「${product.title}」自动回复未保存：${message}`);
     }
-  }, [productsApi]);
+  }, [productsApi, applyProductSnapshot]);
   const updateKnowledgeBase = useCallback(async (product: NonNullable<ProductDetailState['data']>, knowledgeBase: string) => {
     setMutation({ phase: 'saving', error: null });
     try {
@@ -284,15 +300,13 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
         try {
           const server = await productsApi.getDetail(product.id);
           normalized.conflict = { server, local: { knowledgeBase } };
-          setState(current => current.data ? { ...current, data: { ...current.data,
-            items: current.data.items.map(row => row.id === server.id && row.configVersion <= server.configVersion ? { ...row, ...server, knowledgeBase: server.knowledgeBase } : row),
-          } } : current);
+          applyProductSnapshot(server);
         } catch { normalized.conflict = { local: { knowledgeBase } }; }
       }
       setMutation({ phase: 'error', error: normalized });
       return null;
     }
-  }, [productsApi, reload]);
+  }, [productsApi, reload, applyProductSnapshot]);
   const generateKnowledgeBaseFromConversations = useCallback(async (product: ProductVM) => {
     setMutation({ phase: 'saving', error: null });
     try {
