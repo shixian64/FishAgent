@@ -36,6 +36,22 @@ export type ProductPublishSpecOverride = ProductPublishSpecOption & {
   propertyName: string;
 };
 
+export function specOptionKey(option: ProductPublishSpecOption): string {
+  return JSON.stringify([option.valueId, option.channelCatId, option.catId, option.tbCatId,
+    option.valueName, option.catName, option.text]);
+}
+
+// Only carry an operator's choice forward if it still exists in the new preview.
+// Defaults are resolved from the current recommendation, never saved as manual choices.
+export function resolvePreviewOverrides(specs: ProductPublishSpecPreview[], manual: ProductPublishSpecOverride[] = [], includeDefaults = false): ProductPublishSpecOverride[] {
+  return specs.flatMap(spec => {
+    const choice = manual.find(item => item.propertyId === spec.propertyId);
+    const match = choice && spec.options.find(option => specOptionKey(option) === specOptionKey(choice));
+    const option = match ?? (includeDefaults ? spec.selected : undefined);
+    return option ? [{ ...option, propertyId: spec.propertyId, propertyName: spec.propertyName }] : [];
+  });
+}
+
 export type ProductPublishFormValues = {
   sourceProductId?: string;
   accountId: string;

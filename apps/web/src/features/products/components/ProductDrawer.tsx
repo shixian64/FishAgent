@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProductMutationError, ProductVM } from '../types';
 import type { ProductsApi, ProductPublishPreviewVM } from '../api';
 import { toDraftInput, toDraftPatch, type ProductFormErrors } from '../validation';
-import { createInitialProductPublishValues, inferProductCategory, serializeAttachments, shouldPreviewOfficialSpecifications, type ProductPublishFormValues } from '../product-publish';
+import { createInitialProductPublishValues, inferProductCategory, serializeAttachments, resolvePreviewOverrides, shouldPreviewOfficialSpecifications, type ProductPublishFormValues } from '../product-publish';
 import { ProductPublishForm } from './ProductPublishForm';
 import { ProductFormStateBoundary } from './ProductFormStateBoundary';
 
@@ -50,37 +50,33 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
     try { await reconcileRepublish(sourceId,candidate.trim());setCheckEpoch(n=>n+1); }
     catch(e){setGuardMessage(e instanceof Error?e.message:'核对失败，请人工检查');setCanCheck(true);}
   }
-  const previewRequestId = useRef(0);
   const publishLock = useRef(false);
 
-  useEffect(() => { setValues(initialValues); setErrors({}); setConfirmationOpen(false); setQueueState('draft'); setOfficialPreview(null); setPreviewState('idle'); previewRequestId.current += 1; }, [initialValues]);
+  useEffect(() => { setValues(initialValues); setErrors({}); setConfirmationOpen(false); setQueueState('draft'); setOfficialPreview(null); setPreviewState('idle'); }, [initialValues]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    let active = true;
+    setOfficialPreview(null);
     const imageAttachments = values.attachments.filter((attachment) => Boolean(attachment.file));
     if (!shouldPreviewOfficialSpecifications({ accountId: values.accountId, title: values.title, description: values.description, attachments: imageAttachments })) {
-      setOfficialPreview(null);
+      setValues(previous => previous.specOverrides?.length ? { ...previous, specOverrides: [] } : previous);
       setPreviewState('idle');
       return;
     }
-    const requestId = ++previewRequestId.current;
     setPreviewState('loading');
     const timer = window.setTimeout(() => {
       void previewProduct({ accountId: values.accountId, title: values.title, description: values.description, attachments: imageAttachments }).then((preview) => {
-        if (requestId !== previewRequestId.current) return;
+        if (!active) return;
         setOfficialPreview(preview);
-        setValues((previous) => {
-          const selectedByProperty = new Map((previous.specOverrides ?? []).map((item) => [item.propertyId, item]));
-          const nextOverrides = preview.specs.map((spec) => selectedByProperty.get(spec.propertyId) ?? (spec.selected ? { ...spec.selected, propertyId: spec.propertyId, propertyName: spec.propertyName } : undefined)).filter((item): item is NonNullable<typeof item> => Boolean(item));
-          return { ...previous, specOverrides: nextOverrides };
-        });
+        setValues(previous => ({ ...previous, specOverrides: resolvePreviewOverrides(preview.specs, previous.specOverrides) }));
         setPreviewState('success');
       }).catch(() => {
-        if (requestId !== previewRequestId.current) return;
+        if (!active) return;
         setOfficialPreview(null);
         setPreviewState('error');
       });
     }, 450);
-    return () => window.clearTimeout(timer);
+    return () => { active = false; window.clearTimeout(timer); };
   }, [previewProduct, values.accountId, values.title, values.description, values.attachments]);
 
   function update(field: keyof ProductPublishFormValues, value: string) {
@@ -128,7 +124,7 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
     setConfirmationOpen(false);
     setQueueState('publishing');
     try {
-      if (await onPublish(values)) onClose();
+      if (await onPublish({ ...values, specOverrides: officialPreview ? resolvePreviewOverrides(officialPreview.specs, values.specOverrides, true) : [] })) onClose();
       else {setQueueState('draft');if(sourceId){setGuard('checking');setCheckEpoch(n=>n+1);}}
     } finally { publishLock.current = false; }
   }
