@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { conversationProductLabel } from '../model';
 import type { ConversationVM } from '../types';
 
 export function conversationDisplayName(conversation: Pick<ConversationVM, 'buyerDisplayName' | 'buyerRef'>): string {
@@ -46,7 +47,7 @@ export function ConversationList({ conversations, activeConversationId, onSelect
         <span className="messages-conversation-copy">
           <strong>{conversationDisplayName(conversation)}</strong>
           <small>{conversation.lastMessagePreview || '暂无消息'}</small>
-          <em>{conversation.itemTitle || '未关联商品'}</em>
+          <em>{conversationProductLabel(conversation)}</em>
         </span>
         <span className="messages-conversation-meta">
           <small>{formatTime(conversation.lastMessageAt)}</small>

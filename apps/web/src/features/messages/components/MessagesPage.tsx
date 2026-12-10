@@ -6,7 +6,7 @@ import { createMessagesApi, type MessagesApi } from '../api';
 import { appendImageAttachments, clipboardImageFiles, type PendingImageAttachment } from '../attachments';
 import { canSubmitComposer, insertXianyuEmojiMarker, MESSAGES_COMPOSER_PLACEHOLDER, moveXianyuEmojiCursor, removeXianyuEmojiMarkerAtCursor } from '../composer';
 import { useMessagesController } from '../controller';
-import { filterConversations } from '../model';
+import { conversationProductLabel, filterConversations } from '../model';
 import { emojiURL, renderXianyuTextWithCaret, xianyuEmojis } from '../xianyu-emojis';
 import { ConnectionBanner } from './ConnectionBanner';
 import { ConversationList, ConversationListState } from './ConversationList';
@@ -178,7 +178,7 @@ export function MessagesPage({ api: providedApi, active = true }: { api?: Messag
             <span className="messages-main-avatar">{activeConversation?.buyerAvatarUrl ? <img src={activeConversation.buyerAvatarUrl} alt="" /> : (activeConversation?.buyerDisplayName || activeConversation?.buyerRef || '会').slice(0, 1)}</span>
             <div><strong>{activeConversation?.buyerDisplayName || activeConversation?.buyerRef || '选择会话'}</strong><small>{activeConversation ? `用户 ID：${activeConversation.buyerRef}` : '从左侧选择一个会话'}</small></div>
           </div>
-          <div className="messages-main-header-meta"><span>{activeConversation?.itemTitle || '未关联商品'}</span><span className="messages-live-badge">真实连接</span><span className={`messages-connection-dot ${controller.state.realtimePhase}`} aria-hidden="true" /><ConnectionBanner phase={controller.state.realtimePhase} onRetry={controller.retryRealtime} /></div>
+          <div className="messages-main-header-meta"><span>{conversationProductLabel(activeConversation)}</span><span className="messages-live-badge">真实连接</span><span className={`messages-connection-dot ${controller.state.realtimePhase}`} aria-hidden="true" /><ConnectionBanner phase={controller.state.realtimePhase} onRetry={controller.retryRealtime} /></div>
         </header>
         {controller.state.activeConversationId ? <>
           <MessageTimeline

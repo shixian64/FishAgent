@@ -1281,6 +1281,13 @@ export class MemoryStore implements Store {
     });
   }
 
+  private conversationForDisplay(conversation: ConversationRecord): ConversationRecord {
+    const title = conversation.itemTitle?.trim();
+    if (title || !conversation.itemRef) return { ...conversation, itemTitle: title || undefined };
+    const product = [...this.products.values()].find(p => p.accountId === conversation.accountId && p.externalProductRef === conversation.itemRef);
+    return { ...conversation, itemTitle: product?.title.trim() || undefined };
+  }
+
   async listConversations(adminId: string, query: ConversationListQuery): Promise<ConversationListResult> {
     const scoped = new Set((await this.listScopes(adminId)).map((scope) => scope.accountId));
     if (query.accountId && !scoped.has(query.accountId)) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
@@ -1293,7 +1300,7 @@ export class MemoryStore implements Store {
     const page = candidates.slice(0, limit);
     const hasMore = candidates.length > page.length;
     const nextCursor = hasMore ? encodeConversationCursor({ updatedAt: conversationSortKey(page[page.length - 1]!), id: page[page.length - 1]!.id }) : undefined;
-    return { items: page.map((item) => ({ ...item })), nextCursor, hasMore };
+    return { items: page.map(item => this.conversationForDisplay(item)), nextCursor, hasMore };
   }
   async listAutoReplyConversations(adminId: string, query: AutoReplyConversationListQuery): Promise<AutoReplyConversationListResult> {
     const scopedAccountIds = new Set((await this.listScopes(adminId)).map((scope) => scope.accountId));
@@ -1309,7 +1316,7 @@ export class MemoryStore implements Store {
   async getConversation(adminId: string, conversationId: string): Promise<ConversationRecord | undefined> {
     const conversation = this.conversations.get(conversationId);
     if (!conversation || !(await this.hasAccountScope(adminId, conversation.accountId))) return undefined;
-    return { ...conversation };
+    return this.conversationForDisplay(conversation);
   }
 
   async markConversationRead(adminId: string, conversationId: string): Promise<ConversationRecord | undefined> {
@@ -1317,7 +1324,7 @@ export class MemoryStore implements Store {
     if (!conversation || !(await this.hasAccountScope(adminId, conversation.accountId))) return undefined;
     conversation.unreadCount = 0;
     conversation.version += 1;
-    return { ...conversation };
+    return this.conversationForDisplay(conversation);
   }
 
   async findConversationByExternalRef(adminId: string, accountId: string, externalConversationRef: string): Promise<ConversationRecord | undefined> {

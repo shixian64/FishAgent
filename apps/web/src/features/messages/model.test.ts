@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { createSocketGenerationGuard } from './controller';
-import { applyRealtimeEvent, filterConversations, markConversationRead, mergeConversation, mergeTimelineMessages, reconcileConversations } from './model';
+import { applyRealtimeEvent, conversationProductLabel, filterConversations, markConversationRead, mergeConversation, mergeTimelineMessages, reconcileConversations } from './model';
 import type { ConversationVM, MessageVM, RealtimeEvent } from './types';
 
 const conversation: ConversationVM = { conversationId: 'c1', accountId: 'a1', buyerRef: 'b1', buyerDisplayName: '买家', unreadCount: 0, handlingMode: 'ai', version: 1, createdAt: '2026-09-19T00:00:00.000Z', updatedAt: '2026-09-19T00:00:00.000Z' };
 const message: MessageVM = { messageId: 'm1', conversationId: 'c1', accountId: 'a1', direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '你好', redactionState: 'visible', status: 'created', createdAt: '2026-09-19T00:00:01.000Z', riskFlags: [], handlingMode: 'ai' };
 
 describe('messages realtime model', () => {
+  it('distinguishes missing title from missing linkage and preserves titles only for the same item', () => {
+    const known = { ...conversation, itemRef: 'item-A', itemTitle: '目录标题' };
+    const partial = { ...known, version: 2, itemTitle: '  ' };
+    expect(conversationProductLabel(mergeConversation([known], partial)[0])).toBe('目录标题');
+    expect(conversationProductLabel(mergeConversation([known], { ...partial, itemRef: 'item-B' })[0])).toBe('商品 ID：item-B');
+    expect(conversationProductLabel(mergeConversation([known], { ...partial, itemRef: undefined })[0])).toBe('未关联商品');
+  });
+
   it('invalidates delayed callbacks from a replaced realtime socket', () => {
     const guard = createSocketGenerationGuard();
     const first = guard.begin();
