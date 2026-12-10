@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 // Hold the fixture's catalog reader; never publish or contact a seller account.
-export async function catalogSyncIsolationScenario({ f, a, ac, run, click, fill, until }) {
+export async function catalogSyncIsolationScenario({ f, a, ac, send, run, click, fill, until }) {
   let reads = 0, release;
   const gate = new Promise(resolve => { release = resolve; });
   f.runtime.xianyu.fetchItemsAll = async () => {
@@ -20,9 +20,19 @@ export async function catalogSyncIsolationScenario({ f, a, ac, run, click, fill,
     await fill('input[placeholder="输入清晰、可检索的商品标题"]', '同步期间的本地草稿');
     await fill('input[aria-label="售价"]', '12');
     await fill('textarea[aria-label="商品描述"]', '仅保存至测试数据库');
+    const description = 'document.querySelector("textarea[aria-label=商品描述]")';
+    await run(description+'.focus()');
+    await run(`{ const field = ${description}; field.setSelectionRange(field.value.length, field.value.length); }`);
+    const enter = { key:'Enter',code:'Enter',windowsVirtualKeyCode:13 };
+    await send('Input.dispatchKeyEvent',{...enter,type:'keyDown',text:'\r'});
+    await send('Input.dispatchKeyEvent',{...enter,type:'keyUp'});
+    await send('Input.insertText',{text:'第二行：成色说明'});
+    const multiline = '仅保存至测试数据库\n第二行：成色说明';
+    assert.equal(await run(description+'.value'), multiline, 'plain Enter must insert a newline');
     await click('保存草稿');
     await until(() => run('!'+drawer), 'draft saved');
     const drafts = await f.runtime.store.listProducts(a.id,{accountId:ac.id,status:'draft'});
+    assert.equal(drafts.items[0]?.description, multiline, 'draft persists both lines');
     assert.deepEqual(drafts.items.map(p=>p.title), ['同步期间的本地草稿']);
     assert.equal(await run(syncButton+'.disabled'), true, 'saving draft must not unlock catalog sync');
     await run(syncButton+'.click()');

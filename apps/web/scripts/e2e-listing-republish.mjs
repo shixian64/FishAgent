@@ -68,7 +68,7 @@ try {
     await draftCopyScenario({f,run,click,fill,until});
   } else if(process.env.CATALOG_SYNC_ISOLATION_E2E==='1'){
     const {catalogSyncIsolationScenario}=await import('./catalog-sync-isolation-scenario.mjs');
-    await catalogSyncIsolationScenario({f,a,ac,run,click,fill,until});
+    await catalogSyncIsolationScenario({f,a,ac,send,run,click,fill,until});
   } else if(process.env.CATALOG_QUERY_E2E==='1'){
     const {catalogQueryScenario}=await import('./catalog-query-scenario.mjs');
     await catalogQueryScenario({f,a,ac,old,send,run,fill,until});
