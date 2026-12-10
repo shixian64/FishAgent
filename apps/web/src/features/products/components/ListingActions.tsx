@@ -1,3 +1,5 @@
+import { TextAreaField } from '../../../shared/ui/TextAreaField';
+import { InputField } from '../../../shared/ui/InputField';
 import { useRef, useState } from 'react';
 import type { ProductsApi } from '../api';
 import type { ProductVM } from '../types';
@@ -34,8 +36,8 @@ export function ListingActions({ product, remove, preview, reconcile, onCopy, re
     <button className="btn ghost" type="button" disabled={busy || !reconcile} onClick={()=>void reviewDeletion('check')}>核对原商品是否仍在售</button>
     {!attest && <button type="button" className="btn ghost" disabled={busy || !reconcile} onClick={()=>{setAttest(true);setConfirmId('');}}>已在官方卖家端核实永久删除…</button>}
     {attest && <div><p>只归档本地记录，不代表已取得闲鱼删除回执。搜索不到、商品下架、旧链接打不开都不是永久删除的证据。</p>
-      <label>完整旧商品编号（{itemId}）<input value={confirmId} onChange={e=>setConfirmId(e.target.value.trim())}/></label>
-      <label>输入“我已在闲鱼卖家端确认永久删除”<input value={phrase} onChange={e=>setPhrase(e.target.value.trim())}/></label>
+      <label>完整旧商品编号（{itemId}）<InputField value={confirmId} onChange={e=>setConfirmId(e.target.value.trim())}/></label>
+      <label>输入“我已在闲鱼卖家端确认永久删除”<InputField value={phrase} onChange={e=>setPhrase(e.target.value.trim())}/></label>
       <button type="button" disabled={busy || phrase!=='我已在闲鱼卖家端确认永久删除' || itemId!==confirmId} onClick={()=>void reviewDeletion('seller-confirmed-deleted')}>仅归档旧记录</button></div>}
     {notice && <p role="status">{notice}</p>}
   </section>;
@@ -68,8 +70,8 @@ export function ListingActions({ product, remove, preview, reconcile, onCopy, re
     <button type="button" className="btn ghost" disabled={busy} onClick={onCopy}>复制并修改后发布</button>
     {!deleted && !open && <button type="button" className="btn warning" disabled={busy || !preview} onClick={() => void prepare()}>从闲鱼删除…</button>}
     {open && !deleted && <div><p>将永久删除「{product.title}」（编号 {itemId}），不是下架。请先备份原图。重新发布将生成新链接，旧收藏和自动发货配置不会迁移。</p>
-      {previewReady && <label>{manualBackup ? '本次无法验证完整纯文本；请从闲鱼手动补齐需要保留的原文（不使用列表摘要）' : '将保存的闲鱼原文'}<textarea value={backup} readOnly={!manualBackup} maxLength={20000} disabled={busy} onChange={e=>setBackup(e.target.value)}/></label>}
-      <label>输入完整商品编号确认<input value={confirmId} disabled={busy} onChange={e => setConfirmId(e.target.value.trim())}/></label>
+      {previewReady && <label>{manualBackup ? '本次无法验证完整纯文本；请从闲鱼手动补齐需要保留的原文（不使用列表摘要）' : '将保存的闲鱼原文'}<TextAreaField value={backup} readOnly={!manualBackup} maxLength={20000} disabled={busy} onChange={e=>setBackup(e.target.value)}/></label>}
+      <label>输入完整商品编号确认<InputField value={confirmId} disabled={busy} onChange={e => setConfirmId(e.target.value.trim())}/></label>
       <button type="button" className="btn ghost" disabled={busy} onClick={() => {setOpen(false);setConfirmId('');}}>取消</button>
       <button type="button" className="btn warning" disabled={busy || !previewReady || !backup.trim() || confirmId !== itemId} onClick={() => void submit()}>{busy ? '正在提交…' : '确认永久删除'}</button></div>}
     {notice && <p role="alert">{notice}</p>}

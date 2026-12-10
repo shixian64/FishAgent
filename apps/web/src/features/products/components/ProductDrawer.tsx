@@ -1,3 +1,4 @@
+import { InputField } from '../../../shared/ui/InputField';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProductMutationError, ProductVM } from '../types';
 import type { ProductsApi, ProductPublishPreviewVM } from '../api';
@@ -187,7 +188,7 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
       </section>}
       <ProductFormStateBoundary error={error}><ProductPublishForm values={values} errors={errors} disabled={saving} optimizing={optimizing} officialPreview={officialPreview} previewState={previewState} onSpecOverrideChange={(property, option) => setValues((previous) => ({ ...previous, specOverrides: [...(previous.specOverrides ?? []).filter((item) => item.propertyId !== property.propertyId), { ...option, propertyId: property.propertyId, propertyName: property.propertyName }] }))} onChange={update} onAttachmentsChange={(attachments) => setValues((previous) => ({ ...previous, attachments }))} onOptimize={() => { void optimizeDescriptionFromProvider(); }} /></ProductFormStateBoundary></div>
     {sourceId && guard!=='ready' && <section role="status"><p>{guard==='checking'?'正在核对原商品状态…':guardMessage}</p>
-      {canCheck && reconcileRepublish && <><label>确认要关联的新闲鱼商品编号<input value={candidate} onChange={e=>setCandidate(e.target.value)}/></label>
+      {canCheck && reconcileRepublish && <><label>确认要关联的新闲鱼商品编号<InputField value={candidate} onChange={e=>setCandidate(e.target.value)}/></label>
         <button type="button" disabled={!/^[1-9]\d*$/.test(candidate.trim())} onClick={()=>void checkReplacement()}>核对并关联新品</button></>}
       {guard==='blocked' && <button type="button" onClick={()=>setCheckEpoch(n=>n+1)}>刷新状态</button>}</section>}
     <footer className="product-publish-footer"><div className="product-publish-footer-hint"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6Z" /><path d="M12 8v4m0 3h.01" /></svg><span>发布后会立即同步到闲鱼，建议先检查图片、价格、描述与物流模式。</span></div><div className="product-publish-footer-actions"><button className="btn ghost" type="button" onClick={() => void saveDraft(true)} disabled={saving}>{saving ? '保存中…' : '保存草稿'}</button><button className="btn primary" type="button" onClick={() => { if (guard==='ready' && validate(true)) setConfirmationOpen(true); }} disabled={saving || guard!=='ready'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>发布到闲鱼</button></div></footer>

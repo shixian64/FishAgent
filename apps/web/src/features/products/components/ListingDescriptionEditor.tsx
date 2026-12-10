@@ -1,3 +1,4 @@
+import { TextAreaField } from '../../../shared/ui/TextAreaField';
 import { useEffect, useRef, useState } from 'react';
 import type { ListingDescriptionApi, ListingDescriptionDraft } from '../api';
 import type { ProductVM } from '../types';
@@ -108,7 +109,7 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
     {remote && <small>核对时间：{new Date(remote.checkedAt).toLocaleString()}</small>}</section>
     {comparison === 'conflict' && <section role="alert"><strong>线上描述已变化，不能用旧版本直接覆盖。</strong><details><summary>查看草稿的原始基线</summary><p style={{whiteSpace:'pre-wrap'}}>{base}</p></details>
     <button type="button" className="btn ghost" disabled={busy} onClick={()=>{if(remote && window.confirm('保留编辑区的文案，以当前线上描述作为新基线？')) {setBase(remote.description);setNotice('已采用新基线，请对照后保存草稿。');}}}>保留我的文案，采用线上新基线</button></section>}
-    <label>修改稿<textarea ref={editor} aria-label="修改稿" rows={9} style={{width:'100%'}} disabled={busy || base===null} value={text} maxLength={20000} onChange={e=>{setText(e.target.value);setManualCopy(false);setPreviewPermit(null);setNotice('');}}/></label>
+    <label>修改稿<TextAreaField ref={editor} aria-label="修改稿" rows={9} style={{width:'100%'}} disabled={busy || base===null} value={text} maxLength={20000} onChange={e=>{setText(e.target.value);setManualCopy(false);setPreviewPermit(null);setNotice('');}}/></label>
     <div className="products-toolbar-actions"><button className="btn primary" disabled={!ready || busy || base===null || !text.trim() || !dirty} onClick={()=>void action(async()=>{
       const draft=await api.save(product.id,itemId,{base:base!,text,revision:saved?.revision ?? 0}); setSaved(draft); setNotice('草稿已保存到 FishAgent，尚未推送。');
     })}>保存草稿</button>
