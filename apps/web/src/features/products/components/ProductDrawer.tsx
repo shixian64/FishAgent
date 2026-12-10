@@ -52,7 +52,7 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
     try { await reconcileRepublish(sourceId,candidate.trim());setCheckEpoch(n=>n+1); }
     catch(e){setGuardMessage(e instanceof Error?e.message:'核对失败，请人工检查');setCanCheck(true);}
   }
-  const publishLock = useRef(false);
+  const writeLock = useRef(false);
 
   useEffect(() => { setValues(initialValues); setClearSavedImages(false); setErrors({}); setConfirmationOpen(false); setQueueState('draft'); setOfficialPreview(null); setPreviewState('idle'); }, [initialValues]);
 
@@ -115,21 +115,33 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
   }
 
   async function saveDraft(closeAfterSave: boolean) {
-    if (!validate(false) || saving) return false;
-    const ok = mode === 'create' ? await onCreate(draftInput()) : await onUpdate(product!.id, draftPatch(), product!.configVersion);
-    if (ok && closeAfterSave) onClose();
-    return ok;
+    if (saving || writeLock.current || !validate(false)) return false;
+    writeLock.current = true;
+    try {
+      const ok = mode === 'create' ? await onCreate(draftInput()) : await onUpdate(product!.id, draftPatch(), product!.configVersion);
+      if (ok && closeAfterSave) onClose();
+      return ok;
+    } finally { writeLock.current = false; }
+  }
+
+  function requestClose() {
+    if (saving || writeLock.current) return;
+    const fields = ['title', 'description', 'priceYuan', 'originalPriceYuan', 'postageMode', 'location'] as const;
+    const changed = fields.some(field => values[field] !== initialValues[field])
+      || (values.postageMode === 'fixed' && values.postageYuan !== initialValues.postageYuan)
+      || values.attachments.length > 0 || Boolean(values.specOverrides?.length) || clearSavedImages;
+    if (!changed || window.confirm('放弃尚未保存的商品修改并关闭吗？')) onClose();
   }
 
   async function confirmPublish() {
-    if (guard!=='ready' || publishLock.current) return;
-    publishLock.current = true;
+    if (saving || guard!=='ready' || writeLock.current) return;
+    writeLock.current = true;
     setConfirmationOpen(false);
     setQueueState('publishing');
     try {
       if (await onPublish({ ...values, specOverrides: officialPreview ? resolvePreviewOverrides(officialPreview.specs, values.specOverrides, true) : [] })) onClose();
       else {setQueueState('draft');if(sourceId){setGuard('checking');setCheckEpoch(n=>n+1);}}
-    } finally { publishLock.current = false; }
+    } finally { writeLock.current = false; }
   }
 
   async function optimizeDescriptionFromProvider() {
@@ -156,8 +168,8 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
     }
   }
 
-  return <div className="products-detail-backdrop product-publish-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><aside className="products-detail-panel product-publish-drawer" role="dialog" aria-modal="true" aria-label={mode === 'create' ? '发布商品' : '编辑商品'}>
-    <header className="product-publish-header"><div><p className="eyebrow">商品发布 / Draft</p><h2>{mode === 'create' ? '发布商品' : '编辑商品'}</h2><p>{mode === 'create' && product ? '已复制商品资料。请重新选择原图、核对价格和运费后发布；会生成新链接，不继承旧商品的收藏或自动发货配置。' : '填写商品信息后，检查附件与物流并提交到当前闲鱼账号。'}</p></div><div className="product-publish-header-actions"><span className={`products-status products-status-${queueState === 'publishing' ? 'publishing' : 'draft'}`}>{queueState === 'publishing' ? '发布队列中' : '草稿 · 未发布'}</span><button className="icon-button" type="button" aria-label="关闭发布商品" onClick={onClose} disabled={saving}>×</button></div></header>
+  return <div className="products-detail-backdrop product-publish-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}><aside className="products-detail-panel product-publish-drawer" role="dialog" aria-modal="true" aria-label={mode === 'create' ? '发布商品' : '编辑商品'}>
+    <header className="product-publish-header"><div><p className="eyebrow">商品发布 / Draft</p><h2>{mode === 'create' ? '发布商品' : '编辑商品'}</h2><p>{mode === 'create' && product ? '已复制商品资料。请重新选择原图、核对价格和运费后发布；会生成新链接，不继承旧商品的收藏或自动发货配置。' : '填写商品信息后，检查附件与物流并提交到当前闲鱼账号。'}</p></div><div className="product-publish-header-actions"><span className={`products-status products-status-${queueState === 'publishing' ? 'publishing' : 'draft'}`}>{queueState === 'publishing' ? '发布队列中' : '草稿 · 未发布'}</span><button className="icon-button" type="button" aria-label="关闭发布商品" onClick={requestClose} disabled={saving}>×</button></div></header>
     <div className="product-publish-body">
       {savedImages.length > 0 && <section className="product-draft-image-records" aria-label="草稿图片记录">
         <details><summary>上次保存的图片记录（{savedImages.length} 张）</summary>

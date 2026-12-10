@@ -198,8 +198,8 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     setMutation({ phase: 'saving', error: null });
     try {
       const product = await productsApi.createDraft(input);
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       return product;
     } catch (error) {
       setMutation({ phase: 'error', error: toProductsMutationError(error) });
@@ -223,8 +223,8 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
         specOverrides: values.specOverrides,
         attachments: values.attachments,
       });
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       return Boolean(result.product.externalProductRef || result.itemId);
     } catch (error) {
       setMutation({ phase: 'error', error: toProductsMutationError(error) });
@@ -241,8 +241,8 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     setMutation({ phase: 'saving', error: null });
     try {
       const product = await productsApi.updateDraft(productId, patch, { configVersion });
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       setDetail({ phase: 'success', productId, data: product, error: null });
       return product;
     } catch (error) {

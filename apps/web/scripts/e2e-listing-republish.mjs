@@ -63,6 +63,9 @@ try {
   } else if(process.env.KNOWLEDGE_CONFLICT_E2E==='1'){
     const {knowledgeConflictScenario}=await import('./knowledge-conflict-scenario.mjs');
     await knowledgeConflictScenario({f,a,old,run,click,fill,until});
+  } else if(process.env.DRAFT_CLOSE_E2E==='1'){
+    const {draftCloseScenario}=await import('./draft-close-scenario.mjs');
+    await draftCloseScenario({f,a,ac,send,run,click,fill,until,dialogs});
   } else if(process.env.DRAFT_METADATA_E2E==='1'){
     const image = {name:'记账本.png',mimeType:'image/png',size:13};
     const imported = {vendor:'fixture',tags:['本地导入']};
