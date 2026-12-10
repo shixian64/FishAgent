@@ -46,8 +46,10 @@ try {
   const pages=await (await fetch('http://127.0.0.1:'+debug+'/json/list')).json();
   ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
   await new Promise((ok,fail)=>{ws.onopen=ok;ws.onerror=fail});
-  const calls=new Map();let i=0;
-  ws.onmessage=e=>{const m=JSON.parse(e.data);if(calls.has(m.id)){const [ok,fail]=calls.get(m.id);calls.delete(m.id);if(m.error)fail(Error(m.error.message));else ok(m.result)}};
+  const calls=new Map(), dialogs=[];let i=0;
+  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.method==='Page.javascriptDialogOpening'){
+    const accept=dialogs.shift()===true;void send('Page.handleJavaScriptDialog',{accept});return;
+  }if(calls.has(m.id)){const [ok,fail]=calls.get(m.id);calls.delete(m.id);if(m.error)fail(Error(m.error.message));else ok(m.result)}};
   const send=(method,params={})=>new Promise((ok,fail)=>{calls.set(++i,[ok,fail]);ws.send(JSON.stringify({id:i,method,params}))});
   const run=async(expression)=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description);return r.result.value};
   for(const kv of a.cookie.split('; ')){const [name,value]=kv.split('=');await send('Network.setCookie',{url:origin,name,value})}
@@ -55,34 +57,39 @@ try {
   const btn=(name)=>'Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==='+JSON.stringify(name)+')';
   const click=async(name)=>{await until(()=>run('(()=>{const b='+btn(name)+';if(!b||b.disabled)return false;b.click();return true})()'),name)};
   const fill=async(selector,value)=>run('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
-  await click('测试旧品');await click('从闲鱼删除…');
-  await until(()=>run('document.querySelector("section textarea[readonly]")?.value==="完整旧文"'),'backup preview');assert.equal(await run(btn('确认永久删除')+'.disabled'),true);await click('取消');assert.equal(writes,0);
-  await click('从闲鱼删除…');await fill('section label input:not([type])','11123');await click('确认永久删除');
-  await until(()=>run('Boolean('+btn('核对原商品是否仍在售')+')'),'unknown guarded');
-  assert.equal(writes,1);await send('Page.reload');await until(()=>run('performance.getEntriesByType("navigation")[0]?.type==="reload" && document.readyState==="complete"'),'reload');await click('测试旧品');await click('核对原商品是否仍在售');
-  await click('从闲鱼删除…');await fill('section label input:not([type])','11123');await click('确认永久删除');
-  await until(()=>run('document.body.innerText.includes("旧商品已归档")'),'archive feedback');
-  // A page reload proves both the tombstone and the reusable description are persisted.
-  await send('Page.reload');await until(()=>run('performance.getEntriesByType("navigation")[0]?.type==="reload" && document.readyState==="complete"'),'reload');await click('测试旧品');await click('复制并修改后发布');
-  await until(()=>run('document.querySelector("textarea[aria-label=商品描述]")?.value==="完整旧文"'),'prefilled source');
-  assert.equal(Number(await run('document.querySelector("input[aria-label=售价]").value')),9.9);
-  await fill('textarea[aria-label=商品描述]','新版描述');
-  await run('(()=>{const e=document.querySelector("input[type=file]");const dt=new DataTransfer();dt.items.add(new File(["fixture"],"photo.png",{type:"image/png"}));e.files=dt.files;e.dispatchEvent(new Event("change",{bubbles:true}));})()');
-  await click('发布到闲鱼');await click('确认发布');
-  if(lost){
-    await until(()=>run('document.body.innerText.includes("核对并关联新品")'),'unknown guard');
-    assert.equal(await run(btn('发布到闲鱼')+'.disabled'),true);
+  if(process.env.LISTING_XGJ_E2E==='1'){
+    const {xgjScenario}=await import('./xgj-browser-scenario.mjs');
+    await xgjScenario({f,a,ac,old,profile,run,send,click,fill,until,dialogs,lost});
+  } else {
+    await click('测试旧品');await click('从闲鱼删除…');
+    await until(()=>run('document.querySelector("section textarea[readonly]")?.value==="完整旧文"'),'backup preview');assert.equal(await run(btn('确认永久删除')+'.disabled'),true);await click('取消');assert.equal(writes,0);
+    await click('从闲鱼删除…');await fill('section label input:not([type])','11123');await click('确认永久删除');
+    await until(()=>run('Boolean('+btn('核对原商品是否仍在售')+')'),'unknown guarded');
+    assert.equal(writes,1);await send('Page.reload');await until(()=>run('performance.getEntriesByType("navigation")[0]?.type==="reload" && document.readyState==="complete"'),'reload');await click('测试旧品');await click('核对原商品是否仍在售');
+    await click('从闲鱼删除…');await fill('section label input:not([type])','11123');await click('确认永久删除');
+    await until(()=>run('document.body.innerText.includes("旧商品已归档")'),'archive feedback');
+    // A page reload proves both the tombstone and the reusable description are persisted.
     await send('Page.reload');await until(()=>run('performance.getEntriesByType("navigation")[0]?.type==="reload" && document.readyState==="complete"'),'reload');await click('测试旧品');await click('复制并修改后发布');
-    await until(()=>run('document.body.innerText.includes("核对并关联新品")'),'durable guard after refresh');
-    assert.equal(await run(btn('发布到闲鱼')+'.disabled'),true);
-    x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'22234'}}},summary:{seller:{sellerId:'12345'},title:'测试旧品',description:'新版描述',priceMinor:990,imageUrls:['https://fixture.invalid/example.png']}});
-    await fill('section[role=status] label input','22234');await click('核对并关联新品');
-    await until(()=>run('document.body.innerText.includes("新商品编号：22234")'),'reconciled notice');
+    await until(()=>run('document.querySelector("textarea[aria-label=商品描述]")?.value==="完整旧文"'),'prefilled source');
+    assert.equal(Number(await run('document.querySelector("input[aria-label=售价]").value')),9.9);
+    await fill('textarea[aria-label=商品描述]','新版描述');
+    await run('(()=>{const e=document.querySelector("input[type=file]");const dt=new DataTransfer();dt.items.add(new File(["fixture"],"photo.png",{type:"image/png"}));e.files=dt.files;e.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await click('发布到闲鱼');await click('确认发布');
+    if(lost){
+      await until(()=>run('document.body.innerText.includes("核对并关联新品")'),'unknown guard');
+      assert.equal(await run(btn('发布到闲鱼')+'.disabled'),true);
+      await send('Page.reload');await until(()=>run('performance.getEntriesByType("navigation")[0]?.type==="reload" && document.readyState==="complete"'),'reload');await click('测试旧品');await click('复制并修改后发布');
+      await until(()=>run('document.body.innerText.includes("核对并关联新品")'),'durable guard after refresh');
+      assert.equal(await run(btn('发布到闲鱼')+'.disabled'),true);
+      x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'22234'}}},summary:{seller:{sellerId:'12345'},title:'测试旧品',description:'新版描述',priceMinor:990,imageUrls:['https://fixture.invalid/example.png']}});
+      await fill('section[role=status] label input','22234');await click('核对并关联新品');
+      await until(()=>run('document.body.innerText.includes("新商品编号：22234")'),'reconciled notice');
+    }
+    const active=await until(async()=>{const p=await f.runtime.store.listProducts(a.id,{accountId:ac.id,status:'published'});return p.items.find(i=>i.externalProductRef==='22234')},'new item persisted');
+    assert.equal(active.autoReplyEnabled,false);assert.equal((await f.runtime.store.getProduct(a.id,old.id)).republishAttempt.itemId,'22234');
+    assert.equal(active.description,'新版描述');assert.equal((await f.runtime.store.getProduct(a.id,old.id)).status,'archived');
+    assert.equal(writes,2);assert.equal(publishes,1);console.log('PASS Chrome -> API -> PostgreSQL: confirm/cancel, delete, reload, clone, edit, publish new ID (platform fixture)');
   }
-  const active=await until(async()=>{const p=await f.runtime.store.listProducts(a.id,{accountId:ac.id,status:'published'});return p.items.find(i=>i.externalProductRef==='22234')},'new item persisted');
-  assert.equal(active.autoReplyEnabled,false);assert.equal((await f.runtime.store.getProduct(a.id,old.id)).republishAttempt.itemId,'22234');
-  assert.equal(active.description,'新版描述');assert.equal((await f.runtime.store.getProduct(a.id,old.id)).status,'archived');
-  assert.equal(writes,2);assert.equal(publishes,1);console.log('PASS Chrome -> API -> PostgreSQL: confirm/cancel, delete, reload, clone, edit, publish new ID (platform fixture)');
 } finally {
   ws?.close();chrome?.kill();if(exited)await exited;await web?.close();await f.close();
   const resolved=await realpath(profile);if(path.dirname(resolved).toLowerCase()===(await realpath(tmpdir())).toLowerCase() && path.basename(resolved).startsWith('fish-republish-'))
