@@ -68,6 +68,10 @@ try {
     const imported = {vendor:'fixture',tags:['本地导入']};
     const draft=await f.runtime.store.createProduct({adminId:a.id,accountId:ac.id,status:'draft',title:'元数据测试',priceMinor:100,attributes:{imported,publish:{originalPriceMinor:345,images:[image]}}});
     await send('Page.reload'); await click('元数据测试'); await click('编辑草稿');
+    const records='document.querySelector(".product-draft-image-records")';
+    await run(records+'.querySelector("summary").click()');
+    assert.equal(await run(records+'.querySelector("li").innerText'),image.name);
+    await click('清空图片记录'); await click('撤销清空');
     await fill('input[aria-label="原价"]','4.56');
     await click('保存草稿');
     await until(()=>run('!document.querySelector(".product-publish-drawer")'),'editor closed');
@@ -75,7 +79,13 @@ try {
     assert.equal(after.attributes.publish.originalPriceMinor,456);
     assert.deepEqual(after.attributes.imported,imported,'non-publish metadata survives an edit');
     assert.deepEqual(after.attributes.publish.images,[image],'editing price retains original image metadata');
-    console.log('PASS editing a local draft preserves imported attributes and image metadata');
+    await click('编辑草稿'); await click('清空图片记录');
+    assert.deepEqual((await f.runtime.store.getProduct(a.id,draft.id)).attributes.publish.images,[image],'clear is not persisted before save');
+    await click('保存草稿'); await until(()=>run('!document.querySelector(".product-publish-drawer")'),'clear saved');
+    const cleared=await f.runtime.store.getProduct(a.id,draft.id);
+    assert.deepEqual(cleared.attributes.publish.images,[]);
+    assert.deepEqual(cleared.attributes.imported,imported);
+    console.log('PASS saved image names visible; clear, undo and explicit save verified');
   } else if(process.env.DRAFT_PREVIEW_E2E==='1'){
     const {draftPreviewScenario}=await import('./draft-preview-scenario.mjs');
     await draftPreviewScenario({f,run,click,fill,until});

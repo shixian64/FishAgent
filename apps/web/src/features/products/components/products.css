@@ -175,6 +175,9 @@ body .app-viewport .products-detail-panel .xianyu-detail-description { padding: 
 .product-publish-header h2 { margin: 3px 0 0; font-size: 20px; line-height: 1.35; letter-spacing: -.01em; }
 .product-publish-header p:not(.eyebrow) { margin: 5px 0 0; color: var(--sub); font-size: 12px; line-height: 1.5; }
 .product-publish-header-actions { display: flex; align-items: center; gap: 8px; }
+.product-draft-image-records { margin-bottom: 16px; padding: 12px; border: 1px solid #c7d7e8; border-radius: 8px; overflow-wrap: anywhere; }
+.product-draft-image-records summary { cursor: pointer; }
+.product-draft-image-records p { margin: 8px 0; }
 .product-publish-body { min-height: 0; flex: 1 1 auto; overflow: auto; padding: 18px 24px 24px; background: #fff; }
 .product-publish-form { min-width: 0; }
 .product-publish-card { padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: #fff; box-shadow: var(--shadow-card); }

@@ -9,6 +9,8 @@ import { ProductFormStateBoundary } from './ProductFormStateBoundary';
 export function ProductDrawer({ mode, accountId, product, lookupSource, reconcileRepublish, error, saving, onClose, onCreate, onUpdate, onPublish, previewProduct, optimizeDescription }: { lookupSource?:ProductsApi['getDetail']; reconcileRepublish?:ProductsApi['reconcileRepublish']; mode: 'create' | 'edit'; accountId?: string; product?: ProductVM | null; error: ProductMutationError | null; saving: boolean; onClose: () => void; onCreate: (values: ReturnType<typeof toDraftInput>) => Promise<boolean>; onUpdate: (productId: string, patch: ReturnType<typeof toDraftPatch>, version: number) => Promise<boolean>; onPublish: (values: ProductPublishFormValues) => Promise<boolean>; previewProduct: (values: Pick<ProductPublishFormValues, 'accountId' | 'title' | 'description' | 'attachments'>) => Promise<ProductPublishPreviewVM>; optimizeDescription: (input: { title: string; description: string }) => Promise<string> }) {
   const initialValues = useMemo<ProductPublishFormValues>(() => createInitialProductPublishValues(accountId, product), [accountId, product]);
   const [values, setValues] = useState<ProductPublishFormValues>(initialValues);
+  const savedImages = useMemo(() => mode === 'edit' ? publishMetaFromProduct(product).images ?? [] : [], [mode, product]);
+  const [clearSavedImages, setClearSavedImages] = useState(false);
   const [errors, setErrors] = useState<ProductFormErrors>({});
   const [confirmationOpen, setConfirmationOpen] = useState(false);
   const [queueState, setQueueState] = useState<'draft' | 'publishing'>('draft');
@@ -52,7 +54,7 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
   }
   const publishLock = useRef(false);
 
-  useEffect(() => { setValues(initialValues); setErrors({}); setConfirmationOpen(false); setQueueState('draft'); setOfficialPreview(null); setPreviewState('idle'); }, [initialValues]);
+  useEffect(() => { setValues(initialValues); setClearSavedImages(false); setErrors({}); setConfirmationOpen(false); setQueueState('draft'); setOfficialPreview(null); setPreviewState('idle'); }, [initialValues]);
 
   useLayoutEffect(() => {
     let active = true;
@@ -96,9 +98,7 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
   }
 
   function draftPatch() {
-    // Reopening a draft cannot restore local File objects. Keep the last saved
-    // image metadata unless the operator actually selected replacement files.
-    const publishImages = values.attachments.length ? serializeAttachments(values.attachments) : publishMetaFromProduct(product).images;
+    const publishImages = values.attachments.length ? serializeAttachments(values.attachments) : clearSavedImages ? [] : savedImages;
     return toDraftPatch({ ...values, publishImages });
   }
 
@@ -159,6 +159,13 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
   return <div className="products-detail-backdrop product-publish-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><aside className="products-detail-panel product-publish-drawer" role="dialog" aria-modal="true" aria-label={mode === 'create' ? '发布商品' : '编辑商品'}>
     <header className="product-publish-header"><div><p className="eyebrow">商品发布 / Draft</p><h2>{mode === 'create' ? '发布商品' : '编辑商品'}</h2><p>{mode === 'create' && product ? '已复制商品资料。请重新选择原图、核对价格和运费后发布；会生成新链接，不继承旧商品的收藏或自动发货配置。' : '填写商品信息后，检查附件与物流并提交到当前闲鱼账号。'}</p></div><div className="product-publish-header-actions"><span className={`products-status products-status-${queueState === 'publishing' ? 'publishing' : 'draft'}`}>{queueState === 'publishing' ? '发布队列中' : '草稿 · 未发布'}</span><button className="icon-button" type="button" aria-label="关闭发布商品" onClick={onClose} disabled={saving}>×</button></div></header>
     <div className="product-publish-body">
+      {savedImages.length > 0 && <section className="product-draft-image-records" aria-label="草稿图片记录">
+        <details><summary>上次保存的图片记录（{savedImages.length} 张）</summary>
+          <ul>{savedImages.map((image, index) => <li key={index}>{image.name}</li>)}</ul>
+        </details>
+        <p role="status">{values.attachments.length ? '保存草稿时将用本次选择的图片替换这些记录。' : clearSavedImages ? '保存草稿后将清空图片记录，不会删除本地文件。' : '草稿只记录文件名等信息，不保存原图。发布前请重新选择图片。'}</p>
+        {!values.attachments.length && <button className="btn ghost" type="button" disabled={saving} onClick={() => setClearSavedImages(previous => !previous)}>{clearSavedImages ? '撤销清空' : '清空图片记录'}</button>}
+      </section>}
       {copyError !== null && <div className="products-inline-error" role="alert">文案优化失败，已保留当前描述。{copyError}</div>}
       {copySuggestion !== null && <section aria-label="建议文案">
         <p role="status">生成期间你修改了标题或描述，建议文案未覆盖当前草稿。</p>
