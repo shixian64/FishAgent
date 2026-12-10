@@ -3,6 +3,13 @@ on: pull_request
 permissions:
   contents: read
 jobs:
+  xgj-container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify optional API mounts and recover the journal across offline containers
+        run: bash scripts/test-xgj-container.sh
   regression:
     runs-on: ubuntu-latest
     steps:
