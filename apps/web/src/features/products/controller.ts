@@ -275,13 +275,19 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
         knowledgeBase: knowledgeBase.trim() || null,
         configVersion: product.configVersion,
       });
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       return updated;
     } catch (error) {
       const normalized = toProductsMutationError(error);
       if (normalized.code === 'VERSION_CONFLICT') {
-        try { normalized.conflict = { server: await productsApi.getDetail(product.id), local: { knowledgeBase } }; } catch { normalized.conflict = { local: { knowledgeBase } }; }
+        try {
+          const server = await productsApi.getDetail(product.id);
+          normalized.conflict = { server, local: { knowledgeBase } };
+          setState(current => current.data ? { ...current, data: { ...current.data,
+            items: current.data.items.map(row => row.id === server.id && row.configVersion <= server.configVersion ? { ...row, ...server, knowledgeBase: server.knowledgeBase } : row),
+          } } : current);
+        } catch { normalized.conflict = { local: { knowledgeBase } }; }
       }
       setMutation({ phase: 'error', error: normalized });
       return null;
@@ -291,8 +297,8 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     setMutation({ phase: 'saving', error: null });
     try {
       const result = await productsApi.generateKnowledgeBaseFromConversations(product.id, { accountId: product.accountId, configVersion: product.configVersion });
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       return result;
     } catch (error) {
       const normalized = toProductsMutationError(error);
@@ -307,8 +313,8 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     setMutation({ phase: 'saving', error: null });
     try {
       const result = await productsApi.optimizeKnowledgeBase(product.id, { accountId: product.accountId, configVersion: product.configVersion });
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       return result;
     } catch (error) {
       const normalized = toProductsMutationError(error);
