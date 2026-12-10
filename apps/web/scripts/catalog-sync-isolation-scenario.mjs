@@ -18,6 +18,10 @@ export async function catalogSyncIsolationScenario({ f, a, ac, send, run, click,
     await until(() => run('!!'+drawer), 'draft opened');
     assert.equal(await run(syncButton+'.disabled'), true, 'opening editor must not unlock catalog sync');
     await fill('input[placeholder="输入清晰、可检索的商品标题"]', '同步期间的本地草稿');
+    await fill('input[aria-label="售价"]', '0.00');
+    await click('发布到闲鱼');
+    assert.equal(await run('document.querySelector("input[aria-label=售价]").getAttribute("aria-invalid")'),'true');
+    assert.equal(await run('!!document.querySelector(".product-publish-confirmation")'),false);
     await fill('input[aria-label="售价"]', '12');
     await fill('textarea[aria-label="商品描述"]', '仅保存至测试数据库');
     const description = 'document.querySelector("textarea[aria-label=商品描述]")';
@@ -29,10 +33,15 @@ export async function catalogSyncIsolationScenario({ f, a, ac, send, run, click,
     await send('Input.insertText',{text:'第二行：成色说明'});
     const multiline = '仅保存至测试数据库\n第二行：成色说明';
     assert.equal(await run(description+'.value'), multiline, 'plain Enter must insert a newline');
+    await fill('input[aria-label="原价"]','1.005');
+    await click('保存草稿');
+    assert.equal(await run('document.querySelector("input[aria-label=原价]")?.getAttribute("aria-invalid")'),'true','invalid original price must not be silently rounded or saved');
+    await fill('input[aria-label="原价"]','12.34');
     await click('保存草稿');
     await until(() => run('!'+drawer), 'draft saved');
     const drafts = await f.runtime.store.listProducts(a.id,{accountId:ac.id,status:'draft'});
     assert.equal(drafts.items[0]?.description, multiline, 'draft persists both lines');
+    assert.equal(drafts.items[0]?.attributes?.publish?.originalPriceMinor, 1234);
     assert.deepEqual(drafts.items.map(p=>p.title), ['同步期间的本地草稿']);
     assert.equal(await run(syncButton+'.disabled'), true, 'saving draft must not unlock catalog sync');
     await run(syncButton+'.click()');

@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProductMutationError, ProductVM } from '../types';
 import type { ProductsApi, ProductPublishPreviewVM } from '../api';
-import { toDraftInput, toDraftPatch, type ProductFormErrors } from '../validation';
-import { createInitialProductPublishValues, inferProductCategory, serializeAttachments, resolvePreviewOverrides, shouldPreviewOfficialSpecifications, type ProductPublishFormValues } from '../product-publish';
+import { toDraftInput, toDraftPatch, validateProductForm, type ProductFormErrors } from '../validation';
+import { createInitialProductPublishValues, inferProductCategory, serializeAttachments, yuanToMinor, resolvePreviewOverrides, shouldPreviewOfficialSpecifications, type ProductPublishFormValues } from '../product-publish';
 import { ProductPublishForm } from './ProductPublishForm';
 import { ProductFormStateBoundary } from './ProductFormStateBoundary';
 
@@ -100,13 +100,13 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
   }
 
   function validate(requirePublish = false): boolean {
-    const nextErrors: ProductFormErrors = {};
+    const nextErrors = validateProductForm(values);
     if (!values.accountId.trim()) nextErrors.accountId = '缺少账号上下文，请先在账号管理选择当前账号。';
-    if (!values.title.trim()) nextErrors.title = '商品标题不能为空。';
+    if (!values.priceYuan.trim()) nextErrors.priceYuan = '请填写有效售价。';
+    if (requirePublish && yuanToMinor(values.priceYuan) === 0) nextErrors.priceYuan = '发布时售价必须大于 0。';
     if (values.description.length > 2000) nextErrors.description = '商品描述不能超过 2000 个字符。';
-    if (requirePublish && values.attachments.filter((attachment) => Boolean(attachment.file)).length < 1) nextErrors.description = '发布到闲鱼前至少上传 1 张商品图片。';
-    if (!values.priceYuan.trim() || !/^\d+(?:\.\d{1,2})?$/.test(values.priceYuan.trim())) nextErrors.priceYuan = '请填写有效售价。';
-    if (values.postageMode === 'fixed' && (!values.postageYuan.trim() || !/^\d+(?:\.\d{1,2})?$/.test(values.postageYuan.trim()))) nextErrors.postageYuan = '选择一口价时必须填写合法邮费。';
+    if (requirePublish && !values.attachments.some(attachment => attachment.file)) nextErrors.description = '发布到闲鱼前至少上传 1 张商品图片。';
+    if (requirePublish && !values.description.trim()) nextErrors.description = '发布时商品描述不能为空。';
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
   }

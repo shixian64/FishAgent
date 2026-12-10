@@ -218,7 +218,7 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
         priceMinor: yuanToMinor(values.priceYuan) ?? 0,
         originalPriceMinor: yuanToMinor(values.originalPriceYuan),
         postageMode: values.postageMode,
-        postageMinor: yuanToMinor(values.postageYuan),
+        postageMinor: values.postageMode === 'fixed' ? yuanToMinor(values.postageYuan) : undefined,
         location: values.location.trim() || undefined,
         specOverrides: values.specOverrides,
         attachments: values.attachments,
