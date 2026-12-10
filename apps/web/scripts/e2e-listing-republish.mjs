@@ -53,17 +53,17 @@ try {
   for(const kv of a.cookie.split('; ')){const [name,value]=kv.split('=');await send('Network.setCookie',{url:origin,name,value})}
   await send('Page.navigate',{url:origin+'/products'});
   const btn=(name)=>'Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==='+JSON.stringify(name)+')';
-  const click=async(name)=>{await until(()=>run('Boolean('+btn(name)+' && !'+btn(name)+'.disabled)'),name);await run(btn(name)+'.click()')};
+  const click=async(name)=>{await until(()=>run('(()=>{const b='+btn(name)+';if(!b||b.disabled)return false;b.click();return true})()'),name)};
   const fill=async(selector,value)=>run('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
   await click('测试旧品');await click('从闲鱼删除…');
   await until(()=>run('document.querySelector("section textarea[readonly]")?.value==="完整旧文"'),'backup preview');assert.equal(await run(btn('确认永久删除')+'.disabled'),true);await click('取消');assert.equal(writes,0);
   await click('从闲鱼删除…');await fill('section label input:not([type])','11123');await click('确认永久删除');
   await until(()=>run('Boolean('+btn('核对原商品是否仍在售')+')'),'unknown guarded');
-  assert.equal(writes,1);await send('Page.reload');await click('测试旧品');await click('核对原商品是否仍在售');
+  assert.equal(writes,1);await send('Page.reload');await until(()=>run('performance.getEntriesByType("navigation")[0]?.type==="reload" && document.readyState==="complete"'),'reload');await click('测试旧品');await click('核对原商品是否仍在售');
   await click('从闲鱼删除…');await fill('section label input:not([type])','11123');await click('确认永久删除');
   await until(()=>run('document.body.innerText.includes("旧商品已归档")'),'archive feedback');
   // A page reload proves both the tombstone and the reusable description are persisted.
-  await send('Page.reload');await click('测试旧品');await click('复制并修改后发布');
+  await send('Page.reload');await until(()=>run('performance.getEntriesByType("navigation")[0]?.type==="reload" && document.readyState==="complete"'),'reload');await click('测试旧品');await click('复制并修改后发布');
   await until(()=>run('document.querySelector("textarea[aria-label=商品描述]")?.value==="完整旧文"'),'prefilled source');
   assert.equal(Number(await run('document.querySelector("input[aria-label=售价]").value')),9.9);
   await fill('textarea[aria-label=商品描述]','新版描述');
@@ -72,7 +72,7 @@ try {
   if(lost){
     await until(()=>run('document.body.innerText.includes("核对并关联新品")'),'unknown guard');
     assert.equal(await run(btn('发布到闲鱼')+'.disabled'),true);
-    await send('Page.reload');await click('测试旧品');await click('复制并修改后发布');
+    await send('Page.reload');await until(()=>run('performance.getEntriesByType("navigation")[0]?.type==="reload" && document.readyState==="complete"'),'reload');await click('测试旧品');await click('复制并修改后发布');
     await until(()=>run('document.body.innerText.includes("核对并关联新品")'),'durable guard after refresh');
     assert.equal(await run(btn('发布到闲鱼')+'.disabled'),true);
     x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'22234'}}},summary:{seller:{sellerId:'12345'},title:'测试旧品',description:'新版描述',priceMinor:990,imageUrls:['https://fixture.invalid/example.png']}});

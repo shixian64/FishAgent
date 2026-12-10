@@ -24,6 +24,12 @@ python tools/xgj/check_mapping.py --shops shops.json --detail detail.json --auth
 ```
 返回 `on_sale_mapping_in_snapshot` 仅表示这两份快照与指定的编号一致，不是当前授权证明，也不验证本地文件来源。缺字段、重复、过期或状态不一致时不通过。这个工具**没有开通编辑功能**。
 
+已有自研进销存应用时，可用本地凭证管理器向单次进程注入 `XGJ_APP_ID` 和 `XGJ_APP_SECRET`。不要把密钥贴进聊天、命令参数或提交到仓库。以下命令不带 `--live-read-only` 不联网；带开关时最多向固定平台发两次 POST 读取授权列表和指定商品详情，只输出判断结果。请在预期出口环境运行。未使用真实商家密钥联调。
+
+```powershell
+python tools/xgj/read_mapping.py --authorize-id 授权店铺编号 --product-id 管家商品编号 --item-id 闲鱼商品编号 --live-read-only
+```
+
 ## 接入写回的顺序（未启用）
 
 1. **只读探测先行。** 通过服务端独立凭证访问 `https://open.goofish.pro`。自研模式用秒级时间戳，对实际发送的压缩 JSON 原文做文档规定的摘要与签名；不复用 MTOP 签名、Cookie 或前端密钥。文档示例中主机写法不完全一致，以接入说明为准，禁止携带签名跟随跨域重定向。仅提交用户选择的账号绑定。
