@@ -233,14 +233,8 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
   }, [productsApi, reload]);
   const previewProduct = useCallback(async (values: Pick<ProductPublishFormValues, 'accountId' | 'title' | 'description' | 'attachments'>) => productsApi.previewProduct({ accountId: values.accountId.trim(), title: values.title.trim(), description: values.description.trim(), attachments: values.attachments }), [productsApi]);
   const optimizeDescription = useCallback(async (input: { accountId: string; title: string; description: string }) => {
-    try {
-      const result = await productsApi.optimizeDescription(input);
-      setMutation({ phase: 'idle', error: null });
-      return result.description;
-    } catch (error) {
-      setMutation({ phase: 'error', error: toProductsMutationError(error) });
-      return input.description;
-    }
+    const result = await productsApi.optimizeDescription(input);
+    return result.description;
   }, [productsApi]);
 
   const updateDraft = useCallback(async (productId: string, patch: ProductDraftPatch, configVersion: number) => {

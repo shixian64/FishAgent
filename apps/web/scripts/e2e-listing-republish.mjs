@@ -60,6 +60,9 @@ try {
   if(process.env.CATALOG_SUMMARIES_E2E==='1'){
     const {catalogSummariesScenario}=await import('./catalog-summaries-scenario.mjs');
     await catalogSummariesScenario({f,a,ac,old,send,run,fill,until});
+  } else if(process.env.DRAFT_COPY_E2E==='1'){
+    const {draftCopyScenario}=await import('./draft-copy-scenario.mjs');
+    await draftCopyScenario({f,run,click,fill,until});
   } else if(process.env.CATALOG_SYNC_ISOLATION_E2E==='1'){
     const {catalogSyncIsolationScenario}=await import('./catalog-sync-isolation-scenario.mjs');
     await catalogSyncIsolationScenario({f,a,ac,run,click,fill,until});

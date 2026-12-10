@@ -13,6 +13,15 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
   const [confirmationOpen, setConfirmationOpen] = useState(false);
   const [queueState, setQueueState] = useState<'draft' | 'publishing'>('draft');
   const [optimizing, setOptimizing] = useState(false);
+  const copyRequest = useRef<{ edited: boolean } | null>(null);
+  const [copySuggestion, setCopySuggestion] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  useEffect(() => {
+    setOptimizing(false);
+    setCopySuggestion(null);
+    setCopyError(null);
+    return () => { copyRequest.current = null; };
+  }, [initialValues]);
   const [officialPreview, setOfficialPreview] = useState<ProductPublishPreviewVM | null>(null);
   const [previewState, setPreviewState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const sourceId = initialValues.sourceProductId;
@@ -75,6 +84,9 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
   }, [previewProduct, values.accountId, values.title, values.description, values.attachments]);
 
   function update(field: keyof ProductPublishFormValues, value: string) {
+    if (copyRequest.current && (field === 'title' || field === 'description')) {
+      copyRequest.current.edited = true;
+    }
     setValues((previous) => {
       const next = { ...previous, [field]: value } as ProductPublishFormValues;
       if (field === 'title' || field === 'description') next.categoryCode = inferProductCategory(next.title, next.description).code;
@@ -122,18 +134,40 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
   }
 
   async function optimizeDescriptionFromProvider() {
+    if (copyRequest.current) return;
+    const request = { edited: false };
+    copyRequest.current = request;
     setOptimizing(true);
+    setCopyError(null);
+    setCopySuggestion(null);
     try {
       const description = await optimizeDescription({ title: values.title, description: values.description });
-      setValues((previous) => ({ ...previous, description }));
+      if (copyRequest.current !== request) return;
+      if (request.edited) setCopySuggestion(description);
+      else update('description', description);
+    } catch (cause) {
+      if (copyRequest.current === request) {
+        setCopyError(cause instanceof Error ? cause.message : '请稍后重试。');
+      }
     } finally {
-      setOptimizing(false);
+      if (copyRequest.current === request) {
+        copyRequest.current = null;
+        setOptimizing(false);
+      }
     }
   }
 
   return <div className="products-detail-backdrop product-publish-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><aside className="products-detail-panel product-publish-drawer" role="dialog" aria-modal="true" aria-label={mode === 'create' ? '发布商品' : '编辑商品'}>
     <header className="product-publish-header"><div><p className="eyebrow">商品发布 / Draft</p><h2>{mode === 'create' ? '发布商品' : '编辑商品'}</h2><p>{mode === 'create' && product ? '已复制商品资料。请重新选择原图、核对价格和运费后发布；会生成新链接，不继承旧商品的收藏或自动发货配置。' : '填写商品信息后，检查附件与物流并提交到当前闲鱼账号。'}</p></div><div className="product-publish-header-actions"><span className={`products-status products-status-${queueState === 'publishing' ? 'publishing' : 'draft'}`}>{queueState === 'publishing' ? '发布队列中' : '草稿 · 未发布'}</span><button className="icon-button" type="button" aria-label="关闭发布商品" onClick={onClose} disabled={saving}>×</button></div></header>
-    <div className="product-publish-body"><ProductFormStateBoundary error={error}><ProductPublishForm values={values} errors={errors} disabled={saving} optimizing={optimizing} officialPreview={officialPreview} previewState={previewState} onSpecOverrideChange={(property, option) => setValues((previous) => ({ ...previous, specOverrides: [...(previous.specOverrides ?? []).filter((item) => item.propertyId !== property.propertyId), { ...option, propertyId: property.propertyId, propertyName: property.propertyName }] }))} onChange={update} onAttachmentsChange={(attachments) => setValues((previous) => ({ ...previous, attachments }))} onOptimize={() => { void optimizeDescriptionFromProvider(); }} /></ProductFormStateBoundary></div>
+    <div className="product-publish-body">
+      {copyError !== null && <div className="products-inline-error" role="alert">文案优化失败，已保留当前描述。{copyError}</div>}
+      {copySuggestion !== null && <section aria-label="建议文案">
+        <p role="status">生成期间你修改了标题或描述，建议文案未覆盖当前草稿。</p>
+        <p style={{ whiteSpace: 'pre-wrap' }}>{copySuggestion}</p>
+        <button className="btn ghost" type="button" disabled={saving} onClick={() => { update('description', copySuggestion); setCopySuggestion(null); }}>采用建议文案</button>
+        <button className="btn ghost" type="button" onClick={() => setCopySuggestion(null)}>保留我的文案</button>
+      </section>}
+      <ProductFormStateBoundary error={error}><ProductPublishForm values={values} errors={errors} disabled={saving} optimizing={optimizing} officialPreview={officialPreview} previewState={previewState} onSpecOverrideChange={(property, option) => setValues((previous) => ({ ...previous, specOverrides: [...(previous.specOverrides ?? []).filter((item) => item.propertyId !== property.propertyId), { ...option, propertyId: property.propertyId, propertyName: property.propertyName }] }))} onChange={update} onAttachmentsChange={(attachments) => setValues((previous) => ({ ...previous, attachments }))} onOptimize={() => { void optimizeDescriptionFromProvider(); }} /></ProductFormStateBoundary></div>
     {sourceId && guard!=='ready' && <section role="status"><p>{guard==='checking'?'正在核对原商品状态…':guardMessage}</p>
       {canCheck && reconcileRepublish && <><label>确认要关联的新闲鱼商品编号<input value={candidate} onChange={e=>setCandidate(e.target.value)}/></label>
         <button type="button" disabled={!/^[1-9]\d*$/.test(candidate.trim())} onClick={()=>void checkReplacement()}>核对并关联新品</button></>}
