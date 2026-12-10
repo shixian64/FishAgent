@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProductMutationError, ProductVM } from '../types';
 import type { ProductsApi, ProductPublishPreviewVM } from '../api';
 import { toDraftInput, toDraftPatch, validateProductForm, type ProductFormErrors } from '../validation';
-import { createInitialProductPublishValues, inferProductCategory, serializeAttachments, yuanToMinor, resolvePreviewOverrides, shouldPreviewOfficialSpecifications, type ProductPublishFormValues } from '../product-publish';
+import { createInitialProductPublishValues, inferProductCategory, serializeAttachments, publishMetaFromProduct, yuanToMinor, resolvePreviewOverrides, shouldPreviewOfficialSpecifications, type ProductPublishFormValues } from '../product-publish';
 import { ProductPublishForm } from './ProductPublishForm';
 import { ProductFormStateBoundary } from './ProductFormStateBoundary';
 
@@ -96,7 +96,10 @@ export function ProductDrawer({ mode, accountId, product, lookupSource, reconcil
   }
 
   function draftPatch() {
-    return toDraftPatch({ ...values, publishImages: serializeAttachments(values.attachments) });
+    // Reopening a draft cannot restore local File objects. Keep the last saved
+    // image metadata unless the operator actually selected replacement files.
+    const publishImages = values.attachments.length ? serializeAttachments(values.attachments) : publishMetaFromProduct(product).images;
+    return toDraftPatch({ ...values, publishImages });
   }
 
   function validate(requirePublish = false): boolean {

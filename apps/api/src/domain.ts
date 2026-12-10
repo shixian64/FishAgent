@@ -580,6 +580,7 @@ export interface CouponReservationRecord {
 }
 
 export interface ProductPatch {
+  publishMeta?: Record<string, unknown>;
   autoReplyEnabled?: boolean;
   title?: string;
   description?: string | null;

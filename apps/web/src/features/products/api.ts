@@ -478,12 +478,7 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
     },
     async updateDraft(productId, patch, options) {
       const patchRequest = requireTransportMethod(transport, 'patch');
-      const body = {
-        ...patch,
-        ...(patch.publishMeta ? { attributesJson: { publish: patch.publishMeta } } : {}),
-      };
-      delete (body as { publishMeta?: unknown }).publishMeta;
-      const payload = await patchRequest<ProductPayload | ApiEnvelope<ProductPayload>>(`/api/v1/products/${encodeURIComponent(productId)}`, body, {
+      const payload = await patchRequest<ProductPayload | ApiEnvelope<ProductPayload>>(`/api/v1/products/${encodeURIComponent(productId)}`, patch, {
         headers: {
           'Idempotency-Key': options.idempotencyKey ?? idempotencyKey('product-update'),
           'If-Match-Version': String(options.configVersion),
@@ -630,7 +625,7 @@ export function createMockProductsApi(seed: ProductVM[] = [
         title: input.title,
         description: input.description,
         categoryCode: input.categoryCode,
-        attributesJson: {},
+        attributesJson: input.publishMeta ? { publish: input.publishMeta } : {},
         configVersion: 1,
         priceMinor: input.priceMinor,
         status: 'draft',
@@ -650,7 +645,9 @@ export function createMockProductsApi(seed: ProductVM[] = [
         error.status = 409;
         throw error;
       }
-      Object.assign(product, patch, { configVersion: product.configVersion + 1, updatedAt: new Date().toISOString() });
+      const {publishMeta, ...fields} = patch;
+      if (publishMeta) product.attributesJson = { ...product.attributesJson, publish: publishMeta };
+      Object.assign(product, fields, { configVersion: product.configVersion + 1, updatedAt: new Date().toISOString() });
       return product;
     },
     async setAutoReplyEnabled(productId, input) {

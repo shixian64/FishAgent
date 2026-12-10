@@ -1326,6 +1326,10 @@ export class PostgresStore implements Store {
     if (input.patch.title !== undefined) add('title', input.patch.title);
     if (input.patch.description !== undefined) add('description', input.patch.description);
     if (input.patch.categoryCode !== undefined) add('category_code', input.patch.categoryCode);
+    if (input.patch.publishMeta !== undefined) {
+      values.push(JSON.stringify(input.patch.publishMeta));
+      fields.push(`attributes_json=jsonb_set(attributes_json, '{publish}', $${values.length}::jsonb)`);
+    }
     if (input.patch.attributes !== undefined) { values.push(JSON.stringify(input.patch.attributes)); fields.push(`attributes_json=$${values.length}::jsonb`); }
     if (input.patch.defaultReplyTemplate !== undefined) add('default_reply_template', input.patch.defaultReplyTemplate);
     if (input.patch.knowledgeBase !== undefined) add('knowledge_base', input.patch.knowledgeBase);

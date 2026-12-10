@@ -63,6 +63,19 @@ try {
   } else if(process.env.KNOWLEDGE_CONFLICT_E2E==='1'){
     const {knowledgeConflictScenario}=await import('./knowledge-conflict-scenario.mjs');
     await knowledgeConflictScenario({f,a,old,run,click,fill,until});
+  } else if(process.env.DRAFT_METADATA_E2E==='1'){
+    const image = {name:'记账本.png',mimeType:'image/png',size:13};
+    const imported = {vendor:'fixture',tags:['本地导入']};
+    const draft=await f.runtime.store.createProduct({adminId:a.id,accountId:ac.id,status:'draft',title:'元数据测试',priceMinor:100,attributes:{imported,publish:{originalPriceMinor:345,images:[image]}}});
+    await send('Page.reload'); await click('元数据测试'); await click('编辑草稿');
+    await fill('input[aria-label="原价"]','4.56');
+    await click('保存草稿');
+    await until(()=>run('!document.querySelector(".product-publish-drawer")'),'editor closed');
+    const after=await f.runtime.store.getProduct(a.id,draft.id);
+    assert.equal(after.attributes.publish.originalPriceMinor,456);
+    assert.deepEqual(after.attributes.imported,imported,'non-publish metadata survives an edit');
+    assert.deepEqual(after.attributes.publish.images,[image],'editing price retains original image metadata');
+    console.log('PASS editing a local draft preserves imported attributes and image metadata');
   } else if(process.env.DRAFT_PREVIEW_E2E==='1'){
     const {draftPreviewScenario}=await import('./draft-preview-scenario.mjs');
     await draftPreviewScenario({f,run,click,fill,until});

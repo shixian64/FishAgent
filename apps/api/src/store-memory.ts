@@ -992,6 +992,7 @@ export class MemoryStore implements Store {
     if (input.patch.title !== undefined) product.title = input.patch.title;
     if (input.patch.description !== undefined) product.description = input.patch.description ?? undefined;
     if (input.patch.categoryCode !== undefined) product.categoryCode = input.patch.categoryCode ?? undefined;
+    if (input.patch.publishMeta !== undefined) product.attributes = { ...product.attributes, publish: input.patch.publishMeta };
     if (input.patch.attributes !== undefined) product.attributes = { ...input.patch.attributes };
     if (input.patch.defaultReplyTemplate !== undefined) product.defaultReplyTemplate = input.patch.defaultReplyTemplate ?? undefined;
     if (input.patch.knowledgeBase !== undefined) product.knowledgeBase = input.patch.knowledgeBase ?? undefined;
