@@ -93,6 +93,7 @@ export interface ProductsController {
   previewProduct: (values: Pick<ProductPublishFormValues, 'accountId' | 'title' | 'description' | 'attachments'>) => Promise<ProductPublishPreviewVM>;
   optimizeDescription: (input: { accountId: string; title: string; description: string }) => Promise<string>;
   syncFromXianyu: (accountId: string, cursor?: string) => Promise<ProductSyncResultVM | null>;
+  syncing: boolean;
   syncError: ProductMutationError | null;
   clearMutation: () => void;
   state: ProductsQueryState;
@@ -109,6 +110,8 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
   const [xianyuDetail, setXianyuDetail] = useState<XianyuDetailState>({ phase: 'idle', data: null, error: null });
   const [mutation, setMutation] = useState<ProductsMutationState>({ phase: 'idle', error: null });
   const [replyWriteError, setReplyWriteError] = useState<string | null>(null);
+  const syncInFlight = useRef(false);
+  const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<ProductMutationError | null>(null);
   const requestId = useRef(0);
   const detailRequestId = useRef(0);
@@ -323,21 +326,23 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     }
   }, [productsApi, reload]);
   const syncFromXianyu = useCallback(async (accountId: string, cursor?: string) => {
+    if (syncInFlight.current) return null;
+    syncInFlight.current = true;
+    setSyncing(true);
     setSyncError(null);
-    setMutation({ phase: 'saving', error: null });
     try {
       const result = await productsApi.syncFromXianyu(accountId, { cursor });
-      setMutation({ phase: 'success', error: null });
       await reload();
       return result;
     } catch (error) {
-      const normalized = toProductsMutationError(error);
-      setSyncError(normalized);
-      setMutation({ phase: 'error', error: normalized });
+      setSyncError(toProductsMutationError(error));
       return null;
+    } finally {
+      syncInFlight.current = false;
+      setSyncing(false);
     }
   }, [productsApi, reload]);
   const clearMutation = useCallback(() => setMutation({ phase: 'idle', error: null }), []);
 
-  return { filters, setFilters, setKeyword, reload, refreshOpenProduct, openProduct, closeProduct, openXianyuDetail, syncXianyuDetail, closeXianyuDetail, createDraft, updateDraft, setAutoReplyEnabled, replyWriteError, updateKnowledgeBase, generateKnowledgeBaseFromConversations, optimizeKnowledgeBase, publishProduct, previewProduct, optimizeDescription, syncFromXianyu, syncError, clearMutation, state, detail, xianyuDetail, mutation };
+  return { filters, setFilters, setKeyword, reload, refreshOpenProduct, openProduct, closeProduct, openXianyuDetail, syncXianyuDetail, closeXianyuDetail, createDraft, updateDraft, setAutoReplyEnabled, replyWriteError, updateKnowledgeBase, generateKnowledgeBaseFromConversations, optimizeKnowledgeBase, publishProduct, previewProduct, optimizeDescription, syncFromXianyu, syncing, syncError, clearMutation, state, detail, xianyuDetail, mutation };
 }
