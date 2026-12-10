@@ -17,8 +17,26 @@ def data(envelope):
     return v if isinstance(v, dict) else {}
 
 
+def eligible_shop(response, authorize_id, now):
+    rows = data(response).get("list")
+    if not positive_id(authorize_id) or not isinstance(rows, list):
+        return None, "unverified_shop"
+    rows = [r for r in rows if isinstance(r, dict)]
+    matches = [r for r in rows if positive_id(r.get("authorize_id")) and str(r["authorize_id"]) == str(authorize_id)]
+    if len(matches) != 1:
+        return None, "unverified_shop"
+    shop = matches[0]
+    name = shop.get("user_name")
+    if not isinstance(name, str) or not name.strip() or sum(r.get("user_name") == name for r in rows) != 1:
+        return None, "unverified_shop"
+    if not isinstance(shop.get("user_identity"), str) or not shop["user_identity"].strip() or shop.get("is_valid") is not True or any(
+        type(shop.get(k)) is not int or shop[k] <= now for k in ("authorize_expires", "valid_end_time")
+    ):
+        return None, "inactive_or_unverified_entitlement"
+    return shop, None
+
+
 def assess(shop_response, product_response, product_id, item_id, authorize_id, now):
-    shops = data(shop_response).get("list")
     d = data(product_response)
     links = d.get("publish_shop")
     if not positive_id(product_id) or not positive_id(item_id) or not positive_id(d.get("product_id")) or str(d["product_id"]) != str(product_id):
@@ -29,14 +47,11 @@ def assess(shop_response, product_response, product_id, item_id, authorize_id, n
     if len(links) != 1 or type(links[0].get("status")) is not int or links[0]["status"] != 1:
         return "unverified_listing"
     name = links[0].get("user_name")
-    matches = [s for s in shops if isinstance(s, dict) and isinstance(name, str) and name.strip() and name == s.get("user_name")] if isinstance(shops,list) else []
-    if len(matches) != 1:
+    shop, reason = eligible_shop(shop_response, authorize_id, now)
+    if shop is None:
+        return reason
+    if name != shop["user_name"]:
         return "unverified_shop"
-    s = matches[0]
-    if not positive_id(authorize_id) or not positive_id(s.get("authorize_id")) or str(s["authorize_id"]) != str(authorize_id):
-        return "unverified_shop"
-    if not isinstance(s.get("user_identity"),str) or not s["user_identity"].strip() or s.get("is_valid") is not True or any(type(s.get(k)) is not int or s[k] <= now for k in ("authorize_expires", "valid_end_time")):
-        return "inactive_or_unverified_entitlement"
     if any(type(d.get(k)) is not int or d[k] != v for k,v in (("product_status",22),("publish_status",3))):
         return "not_confirmed_on_sale"
     return "on_sale_mapping_in_snapshot"

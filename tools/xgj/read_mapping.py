@@ -1,45 +1,19 @@
 """Optional signed, read-only XianGuanJia mapping check. Never uses MTOP credentials."""
 import argparse
-import hashlib
 import http.client
-import json
 import os
-import re
 import sys
 import time
-from contextlib import closing
 
-from check_mapping import assess, data, positive_id
-
-HOST = "open.goofish.pro"
-SHOPS = "/api/open/user/authorize/list"
-DETAIL = "/api/open/product/detail"
-
-
-def sign(app_id, secret, timestamp, body):
-    digest = hashlib.md5(body).hexdigest()
-    return hashlib.md5(f"{app_id},{digest},{timestamp},{secret}".encode("utf-8")).hexdigest()
+from check_mapping import assess, eligible_shop, positive_id
+from xgj_transport import DETAIL, HOST, SHOPS, _post, sign
 
 
 def read_api(path, payload, app_id, secret, connect=http.client.HTTPSConnection, clock=time.time):
     if not ((path == SHOPS and payload == {}) or
             (path == DETAIL and set(payload) == {"product_id"} and type(payload["product_id"]) is int and positive_id(payload["product_id"]))):
         raise ValueError("unsupported read operation")
-    if not re.fullmatch(r"[1-9][0-9]{0,18}",app_id) or not secret:
-        raise ValueError("invalid configuration")
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    ts = int(clock())
-    target = f"{path}?appid={app_id}&timestamp={ts}&sign={sign(app_id,secret,ts,body)}"
-    # Fixed TLS origin; no redirects, retries, proxy discovery, cookie jar or request logging.
-    with closing(connect(HOST, timeout=10)) as conn:
-        conn.request("POST", target, body, {"Content-Type":"application/json","Accept":"application/json"})
-        resp = conn.getresponse()
-        if resp.status != 200:
-            raise ValueError("read failed")
-        raw = resp.read(2_000_001)
-    if len(raw) > 2_000_000:
-        raise ValueError("oversized response")
-    return json.loads(raw)
+    return _post(path, payload, app_id, secret, connect, clock)
 
 
 def main(argv=None):
@@ -56,9 +30,10 @@ def main(argv=None):
     try:
         key,secret = os.environ["XGJ_APP_ID"],os.environ["XGJ_APP_SECRET"]
         shops = read_api(SHOPS, {}, key, secret)
-        rows = data(shops).get("list")
-        if not isinstance(rows,list) or not any(isinstance(s,dict) and positive_id(s.get("authorize_id")) and str(s["authorize_id"])==a.authorize_id for s in rows):
-            print("unverified_shop");return 2
+        shop, reason = eligible_shop(shops, a.authorize_id, int(time.time()))
+        if shop is None:
+            print(reason)
+            return 2
         detail = read_api(DETAIL, {"product_id":int(a.product_id)}, key, secret)
         result = assess(shops,detail,a.product_id,a.item_id,a.authorize_id,int(time.time()))
     except (OSError, ValueError, KeyError, http.client.HTTPException, RecursionError):

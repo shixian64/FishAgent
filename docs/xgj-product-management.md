@@ -30,7 +30,30 @@ python tools/xgj/check_mapping.py --shops shops.json --detail detail.json --auth
 python tools/xgj/read_mapping.py --authorize-id 授权店铺编号 --product-id 管家商品编号 --item-id 闲鱼商品编号 --live-read-only
 ```
 
-## 接入写回的顺序（未启用）
+## 原链接编辑工具（开发分支 CLI，不是商品页按钮）
+
+适用场景：只有一个发布店铺条目的在售商品，且授权店铺能精确映射到原闲鱼链接。已实现标题、描述的部分更新；价格以**分**为单位，只有详情明确返回空的 `sku_items` 才允许改价。接口未返回规格字段也不猜。工具不发送 SKU、库存或图片。
+
+在同一台受控机器、同一系统用户下运行。用本地凭证管理器注入前述两个环境变量。创建仓库外 UTF-8 JSON 文件，仅填要改的字段，例如 `{"content":"支持自提，工作日晚间可约。","price":1990}`（19.90 元）。下面的编号和票据须换为本次实际值；预览会读取真实管家数据，但不发送编辑。
+
+```powershell
+$xgj = 'tools/xgj/edit_listing.py'
+$listing = @('--authorize-id','授权店铺编号','--product-id','管家商品编号','--item-id','原闲鱼商品编号','--changes','C:\private\changes.json')
+python $xgj preview @listing
+# 核对预览中的原编号、原值、新值，再决定是否执行以下真实写操作
+python $xgj apply @listing --ticket '预览输出的票据'
+python $xgj status
+python $xgj verify --ticket '同一票据'
+# 仅本人已在原闲鱼链接看到修改后才加此参数
+python $xgj verify --ticket '同一票据' --seller-confirmed-item-id '亲自核实的原闲鱼商品编号'
+```
+
+- 票据绑定应用、两套商品编号、授权店铺及身份和所选字段的新旧值，5 分钟有效。`apply` 重新查询、核对后才签名发送一次。没有变化不会发请求，旧预览不能覆盖新值。该检查不是平台的条件更新；提交时不要在 App 或另一工具同时编辑。
+- 本地日志 `~/.fishagent-xgj/operations.sqlite3` 包含商品文案和绑定信息，不含应用密钥。用私有用户目录、限制文件访问，不上传、不随仓库分发。未知或已受理状态占用同一应用的管家商品；断线或进程退出后用 `status` 找票据，不重发。锁只在同一份数据库内有效，不可多主机/多用户并行运行。
+- `accepted_pending` 仅表示接口受理；`provider_matches` 仅表示管家回读匹配；`seller_confirmed` 还要求卖家在原闲鱼编号上人工核实。没有接回调，不会自动判定 App 成功。若请求明确失败或长期没有同步，工具保守保留锁：凭票据查本地状态并由卖家向管家核实，不要删除数据库或改用另一台机器绕过锁。
+- 验证范围：本地模拟平台和 SQLite 测试；未用真实店铺联调，未改任何线上商品。暂不接入 FishAgent 的网页、权限数据库或后台任务。工具不自动删除或重发；删除重发产生新链接，不能当作编辑成功。
+
+## Web 接入与后续同步设计（未启用）
 
 1. **只读探测先行。** 通过服务端独立凭证访问 `https://open.goofish.pro`。自研模式用秒级时间戳，对实际发送的压缩 JSON 原文做文档规定的摘要与签名；不复用 MTOP 签名、Cookie 或前端密钥。文档示例中主机写法不完全一致，以接入说明为准，禁止携带签名跟随跨域重定向。仅提交用户选择的账号绑定。
 2. **对编辑做预览。** 文案位于 `publish_shop[].title/content`（指定会员名），价格是商品级 `price`，不一定只影响单店。第一版建议仅允许单店、单规格在售商品；多店或多规格先展示影响范围，无法确定就禁写。只发送实际差异，保留其它字段；不上传新图片就不传图片。上传须使用可访问的公网图片 URL，不自动公开现有私有素材。
