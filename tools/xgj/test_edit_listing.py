@@ -21,7 +21,7 @@ class Listing(unittest.TestCase):
                         "publish_shop": [self.listing], "price": 400, "sku_items": []}
         self.reader = Mock(side_effect=lambda route, *_: {
             "code": 0, "data": {"list": self.shops} if route == SHOPS else self.product})
-        self.writer = Mock(return_value={"code": 0})
+        self.writer = Mock(return_value={"code": 0, "data": {"product_id": int(self.ids[1]), "product_status": 22}})
         self.changes = {"price": 399, "content": "新商品描述", "title": "old"}
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
@@ -80,6 +80,16 @@ class Listing(unittest.TestCase):
             finally:
                 db.close()
         self.writer.assert_called_once()
+
+    def test_wrong_product_receipt_is_not_accepted_or_retried(self):
+        self.writer.return_value["data"]["product_id"] = int(self.ids[1]) - 1
+        token = ticket(self.preview(), self.now)
+        with self.assertRaisesRegex(Guard, "unmatched"):
+            self.apply(token)
+        with self.assertRaises(Guard):
+            self.apply(token)
+        self.writer.assert_called_once()
+        self.assertEqual(self.db.execute("SELECT state FROM ops").fetchone(), ("unknown",))
 
     def test_ambiguous_response_not_accepted(self):
         self.writer.return_value = {"code": False}

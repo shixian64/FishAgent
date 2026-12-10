@@ -8,6 +8,7 @@ from contextlib import closing
 HOST = "open.goofish.pro"
 SHOPS = "/api/open/user/authorize/list"
 DETAIL = "/api/open/product/detail"
+LIST = "/api/open/product/list"
 EDIT = "/api/open/product/edit"
 
 
@@ -17,7 +18,7 @@ def sign(app_id, secret, timestamp, body):
 
 
 def _post(path, payload, app_id, secret, connect=http.client.HTTPSConnection, clock=time.time):
-    if path not in (SHOPS, DETAIL, EDIT):
+    if path not in (SHOPS, DETAIL, LIST, EDIT):
         raise ValueError("unsupported endpoint")
     if not re.fullmatch(r"[1-9][0-9]{0,18}",app_id) or not secret:
         raise ValueError("invalid configuration")

@@ -127,6 +127,10 @@ def submit(db, ids, changes, app, secret, token, reader=read_api, writer=_post, 
     response = writer(EDIT, body, app, secret)
     if not isinstance(response, dict) or type(response.get("code")) is not int or response["code"] != 0:
         raise Guard("provider did not confirm acceptance; inspect original listing, do not retry")
+    ack = data(response)
+    if (not positive_id(ack.get("product_id")) or str(ack["product_id"]) != str(ids[1])
+            or type(ack.get("product_status")) is not int):
+        raise Guard("unmatched edit receipt; inspect original listing, do not retry")
     with db:
         db.execute("UPDATE ops SET state='accepted' WHERE token=? AND state='unknown'", (token,))
     return "accepted_pending: not proof of a change on Goofish"
