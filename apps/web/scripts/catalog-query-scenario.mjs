@@ -29,5 +29,11 @@ export async function catalogQueryScenario({f,a,ac,old,send,run,fill,until}){
     const noMatch=await f.runtime.store.listProducts(a.id,{accountId:ac.id,keyword:term+term});
     assert.equal(noMatch.total,0);
   }
+  await fill('input[aria-label="搜索商品"]','无匹配内容');
+  await until(()=>run('document.body.innerText.includes("没有匹配的商品")'),'distinct empty search');
+  await run('Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="清除筛选").click()');
+  await until(async()=>(await titles()).length===names.length+1,'current account catalog restored');
+  assert.deepEqual(await titles(),[old.title,...names],'reset keeps the chosen ascending sort');
+  assert.equal(await run('document.querySelector("input[aria-label=搜索商品]").value'),'');
   console.log('PASS catalog sorting in both directions and literal/normalized product search in Chrome/PostgreSQL');
 }

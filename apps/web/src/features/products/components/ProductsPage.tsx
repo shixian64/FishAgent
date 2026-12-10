@@ -112,6 +112,7 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
   }, [controller.state.phase, products, selectedProductIds]);
   const contextMissing = !accountsLoading && !accountsError && !currentAccountId;
 
+  const hasCatalogFilters = Boolean(controller.filters.keyword?.trim() || (controller.filters.status && controller.filters.status !== 'all'));
   const listedIds = controller.state.listedProductIds;
   useEffect(() => {
     let cancelled = false;
@@ -199,7 +200,8 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
         {controller.replyWriteError && <div className="products-inline-error" role="alert">{controller.replyWriteError}</div>}
         {controller.mutation.error && <div className="products-inline-error" role="alert">{controller.mutation.error.message}</div>}
         {controller.state.phase === 'success' && pageData && <ProductTable onSetAutoReply={controller.setAutoReplyEnabled} products={products} page={pageData.page} totalPages={pageData.totalPages} total={pageData.total} sortBy={controller.filters.sortBy ?? 'xianyuOrder'} sortOrder={controller.filters.sortOrder ?? 'asc'} onSortChange={(sortBy, sortOrder) => controller.setFilters((previous) => ({ ...previous, sortBy, sortOrder, page: 1 }))} onPageChange={(page) => controller.setFilters((previous) => ({ ...previous, page }))} onOpen={openProduct} onOpenXianyuDetail={openXianyuDetail} onOpenKnowledgeBase={openKnowledgeBase} selectedIds={selectedProductIds} onToggleSelected={(productId) => setSelectedProductIds((previous) => previous.includes(productId) ? previous.filter((id) => id !== productId) : [...previous, productId])} onToggleAll={(checked) => setSelectedProductIds(checked ? products.map((product) => product.id) : [])} onOpenAutomation={(productId) => { setAutomationNotice(null); openAutomation(productId); }} automationSummary={(product) => automationSummaries[product.id] ?? { label: '读取中...', detail: '正在读取规则', tone: 'muted' }} />}
-        <ProductListStateView phase={controller.state.phase} error={controller.state.error} onRetry={controller.reload} accountSelectionRequired={contextMissing} />
+        <ProductListStateView phase={controller.state.phase} error={controller.state.error} onRetry={controller.reload} accountSelectionRequired={contextMissing}
+          onClearFilters={hasCatalogFilters ? () => setFilters(current => ({ ...current, keyword: '', status: 'all', page: 1 })) : undefined} />
       </article>
       {listingEditor && api.listingDescription && <ListingDescriptionEditor key={listingEditor.id} product={listingEditor} api={api.listingDescription} onClose={() => setListingEditor(null)} />}
       <ProductDetailPanel listingActions={controller.detail.data && api.deleteListing && <ListingActions key={controller.detail.data.id} product={controller.detail.data} remove={api.deleteListing} preview={api.deletePreview} reconcile={api.reconcileDeletion}
