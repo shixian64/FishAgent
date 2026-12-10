@@ -1,0 +1,18 @@
+# Optional overlay for the Linux API only. Not referenced by default deployment.
+services:
+  api:
+    environment:
+      XGJ_WEB_PREVIEW: "1"
+    volumes:
+      - type: bind
+        source: ./tools/xgj
+        target: /app/xgj
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${XGJ_BINDING_FILE:?Set path to the private operator binding JSON}
+        target: /run/secrets/fishagent-xgj.json
+        read_only: true
+        bind:
+          create_host_path: false

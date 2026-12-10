@@ -1,3 +1,4 @@
+import { previewBinding, previewXgjDraft } from './xgj-description-preview.js';
 import { deleteListing, previewDeleteListing, reconcileDeleteListing } from './listing-delete.js';
 import { listingDescriptionProduct, readListingDescription, saveDescriptionDraft } from './listing-description.js';
 import { isRoutineAudit } from './record-retention-policy.js';
@@ -74,6 +75,7 @@ import { XianyuPasswordHttp } from './xianyu-password-http.js';
 import {OfficialPasswordDeviceFactory} from './password-device-sdk.js';
 
 export interface AppRuntime {
+  xgjPreview: { binding: typeof previewBinding; check: typeof previewXgjDraft };
   config: AppConfig;
   store: Store;
   auth: AuthService;
@@ -572,6 +574,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
 
   const server = createServer((request, response) => { void handleRequest(runtime, request, response); });
   const runtime: AppRuntime = {
+    xgjPreview: {binding:previewBinding,check:previewXgjDraft},
     config, store, auth, invites, accounts, coupons, orders, orderDelivery, products, productPublisher, productKnowledgeBase, productAutomation, productAutomationTrigger, productAutomationWorker, paymentEventWorker, productSync, credentials, apiKeyCredentials, openaiSettings, modelProviderRuntime, dashboard, messages, autoReply, autoReplyRepair, autoReplyAgentSettings, autoReplyActivity, redisRealtime, verificationRecoveryBridge, imOwnerServer, workspace, piSkills, workspaceCommands, workspaceRuntime, qrLogin, xianyu, xianyuItemDetail, objectStorage, xianyuIm,
     server, verification, verificationRealtime, verificationBrowser, passwordLogin, passwordRelogin,
     async listen() {
@@ -1652,12 +1655,28 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     return mutation(runtime, ctx, authContext, undefined, async () => success(ctx, await (deleteMatch[2] === 'preview' ? previewDeleteListing : deleteMatch[2] === 'reconcile' ? reconcileDeleteListing : deleteListing)(runtime.store, runtime.xianyu,
       { adminId, productId: decodeURIComponent(deleteMatch[1]), body: ctx.body, requestId: ctx.requestId, traceId: ctx.traceId })));
   }
-  const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read))?$/);
+  const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read|xgj-preview))?$/);
   if (descriptionMatch && (ctx.method === 'GET' && !descriptionMatch[2] || ctx.method === 'POST')) {
     response.setHeader('Cache-Control','private, no-store');
     const adminId = authContext.admin.id;
     const p = await listingDescriptionProduct(runtime.store, adminId, decodeURIComponent(descriptionMatch[1]));
-    if (ctx.method === 'GET') return success(ctx, { itemId: p.externalProductRef, draft: await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef) ?? null });
+    const scope = {adminId, role:authContext.admin.role, accountId:p.accountId, itemId:p.externalProductRef};
+    if (ctx.method === 'GET') return success(ctx, { itemId: p.externalProductRef, draft: await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef) ?? null,
+      xgjPreviewEnabled: !p.listingDeleteState && Boolean(await runtime.xgjPreview.binding(scope)) });
+    if (descriptionMatch[2] === 'xgj-preview') return mutation(runtime, ctx, authContext, p.accountId, async () => {
+      const binding = await runtime.xgjPreview.binding(scope);
+      if (!binding || p.listingDeleteState) throw new ServiceError(409,'XGJ_NOT_ENABLED','未启用此商品的闲管家预览');
+      const draft = await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef);
+      if (!draft || draft.revision !== ctx.body.revision || ctx.body.itemId !== p.externalProductRef)
+        throw new ServiceError(409,'DESCRIPTION_DRAFT_CONFLICT','草稿或商品已变化，请重新加载');
+      const live = await readListingDescription(runtime.store,runtime.xianyu,adminId,p);
+      if (!live.sellerVerified || live.description !== draft.base)
+        throw new ServiceError(409,'XGJ_BASE_CONFLICT','卖家身份或原商品描述与草稿基线不一致，未提交');
+      const result = await runtime.xgjPreview.check(binding,scope,draft);
+      const current = await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef);
+      if (current?.revision !== draft.revision) throw new ServiceError(409,'DESCRIPTION_DRAFT_CONFLICT','核对期间草稿已变化，请重新加载');
+      return success(ctx,result);
+    });
     return mutation(runtime, ctx, authContext, p.accountId, async () => success(ctx, descriptionMatch[2]
       ? await readListingDescription(runtime.store, runtime.xianyu, adminId, p)
       : await saveDescriptionDraft(runtime.store, adminId, p, ctx.body)));

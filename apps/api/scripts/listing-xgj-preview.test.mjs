@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fixture } from './invite-registration/test-support.mjs';
+import { bindListing, previewXgjDraft } from '../src/xgj-description-preview.ts';
+
+test('bound description preview uses scoped, persisted draft; browser cannot redirect provider reads',async t=>{
+  const f=await fixture(); t.after(()=>f.close());
+  const a=await f.actor('owner@example.test'), other=await f.actor('user@example.test','user');
+  const ac=await f.runtime.store.createAccount({adminId:a.id,sellerRef:'82',platform:'xianyu'});
+  const itemId='9223372036854775807', productId='9223372036854775806';
+  const p=await f.runtime.store.createProduct({adminId:a.id,accountId:ac.id,status:'published',externalProductRef:itemId,title:'test'});
+  const url='/api/v1/products/'+p.id+'/listing-description';
+  const request=(route,body,actor=a)=>f.request(url+route,{...actor,body,key:crypto.randomUUID(),method:'POST'});
+  const config={adminId:a.id,accountId:ac.id,authorizeId:'3',appId:'4',secret:'fixture-only',products:{[itemId]:productId}};
+  const scope={...config,role:'admin',itemId};
+  for(const altered of [{role:'user'},{itemId:'8'},{accountId:'x'},{adminId:'x'}])
+    assert.equal(bindListing(config,{...scope,...altered}),undefined);
+  assert.equal(bindListing({...config,products:{[itemId]:productId,'123':productId}},scope),undefined);
+  assert.equal((await f.request(url,a)).body.data.xgjPreviewEnabled,false);
+  assert.equal((await request('/xgj-preview',{itemId,revision:1})).status,409);
+  f.runtime.xgjPreview.binding=async scope=>bindListing(config,scope);
+  assert.equal((await f.request(url,a)).body.data.xgjPreviewEnabled,true);
+  assert.equal((await request('/xgj-preview',{itemId,revision:1},other)).status,404);
+  let desc='original',sellerId='82', calls=0;
+  f.runtime.xianyu.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId,desc},sellerDO:{sellerId}}}});
+  f.runtime.xgjPreview.check=(binding,scope,draft)=>previewXgjDraft(binding,scope,draft,async input=>{
+    calls++;
+    assert.equal(input.productId,productId);
+    assert.equal(input.draft.text,'saved new text');
+    return {state:'matched',itemId,productId,ignoredSecret:'do-not-return'};
+  });
+  assert.equal((await request('',{itemId,base:desc,text:'saved new text',revision:0})).status,200);
+  const body={itemId,revision:1,text:'client override',productId:'8'};
+  assert.deepEqual((await request('/xgj-preview',body)).body.data,{state:'matched',itemId,revision:1});
+  assert.equal((await request('/xgj-preview',{...body,revision:2})).status,409);
+  desc='drift'; assert.equal((await request('/xgj-preview',body)).status,409);
+  desc='original';sellerId='9';assert.equal((await request('/xgj-preview',body)).status,409);
+  assert.equal(calls,1);
+  sellerId='82';
+  f.runtime.xgjPreview.check=async ()=>{
+    const edited=await request('',{itemId,base:desc,text:'later edit',revision:1});
+    assert.equal(edited.status,200);
+    return {state:'matched',itemId,revision:1};
+  };
+  assert.equal((await request('/xgj-preview',body)).body.error.code,'DESCRIPTION_DRAFT_CONFLICT');
+});

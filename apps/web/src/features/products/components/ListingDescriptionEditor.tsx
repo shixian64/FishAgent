@@ -17,6 +17,7 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
   const [text,setText] = useState('');
   const [remote,setRemote] = useState<Remote|null>(null);
   const [busy,setBusy] = useState(true);
+  const [xgjEnabled,setXgjEnabled] = useState(false);
   const [ready,setReady] = useState(false);
   const [notice,setNotice] = useState('');
   const [error,setError] = useState('');
@@ -34,7 +35,7 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
         const local = await api.load(product.id);
         if (!active) return;
         if (local.itemId !== itemId) throw Error('商品编号已变更，请关闭重开');
-        setReady(true); setSaved(local.draft);
+        setReady(true); setSaved(local.draft); setXgjEnabled(local.xgjPreviewEnabled === true);
         if (local.draft) { setBase(local.draft.base); setText(local.draft.text); }
         const live = await api.read(product.id);
         if (!active) return;
@@ -86,6 +87,13 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
     })}>保存草稿</button>
     <button className="btn ghost" disabled={busy || dirty || !saved} onClick={()=>void action(()=>handoff('copy'))}>复制待更新文案</button>
     <button className="btn ghost" disabled={busy || dirty || !saved} onClick={()=>void action(()=>handoff('file'))}>导出辅助填写文件</button>
+    {xgjEnabled && api.previewXgj && <button className="btn ghost" disabled={busy || dirty || !saved} onClick={()=>void action(async()=>{
+      const result=await api.previewXgj!(product.id,itemId,saved!.revision);
+      if(result.itemId!==itemId || result.revision!==saved!.revision) throw Error('草稿已变化，请重新打开');
+      setNotice(({matched:'原商品与管家描述都匹配草稿基线，可以准备提交；本次仅核对，未写入。',
+        unchanged:'管家文案已一致；请在闲鱼原商品确认是否生效。',conflict:'管家文案与草稿基线不同，请核对后再改。',
+        unverified:'管家无法确认商品映射或编辑条件，请检查授权和商品状态。'})[result.state]);
+    })}>核对闲管家原商品（只读）</button>}
     <a href={'https://www.goofish.com/item?id='+encodeURIComponent(itemId)} target="_blank" rel="noreferrer">打开闲鱼原商品 ↗</a>
     <button className="btn ghost" disabled={busy} onClick={()=>{
       if(!ready){setBusy(true);setError('');setRetry(i=>i+1);return;}
