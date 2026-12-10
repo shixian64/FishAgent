@@ -66,3 +66,12 @@ FishAgent 采用 AGPL-3.0-only 发布。详见 [许可证](LICENSE) 和 [第三�
 ## Star 趋势
 
 [![XianYuAgent 的 GitHub Star 累计趋势](https://api.star-history.com/svg?repos=chemmhi/XianYuAgent&type=Date)](https://www.star-history.com/#chemmhi/XianYuAgent&type=date)
+
+### 商品管理：删除旧商品并修改后重发
+
+在商品管理点击**商品标题**。从「从闲鱼删除」输入原商品编号并确认，平台接受后原记录归档，不删除本地订单、草稿或配置。再点「复制并修改后发布」，修改标题、描述、价格，重新选图、核对运费并确认发布。也可以在删除前先复制并保存新品草稿。图片文件不会随草稿保存，请备份原图。新品使用新的闲鱼链接，原收藏和自动发货配置不会迁移。
+
+- 删除是人工操作，不会因为同步、重试或发布新品而自动触发。账号或远端卖家无法核对时不发送请求。
+- 显示「删除结果待核对」时，先到闲鱼检查旧链接。网络超时、进程中断或结果不明时会保留占用状态；不要重发删除请求，也不要仅凭列表缺项认定已删除。当前没有自动解锁操作。
+- 升级先应用新增迁移 `084_listing_delete_state.sql`。回滚应用时保留该列和旧记录，旧版本不识别删除状态，应暂停旧版商品同步直至升级恢复。本地备份不能恢复平台已删除的链接。
+- 隔离回归：配置专用 `INVITE_TEST_DATABASE_URL`（需要创建临时测试库的权限），运行 `node --import tsx --test apps/api/scripts/listing-delete.test.mjs` 和 `node --import tsx apps/web/scripts/e2e-listing-republish.mjs`。后者使用本机 Chrome，可通过 `CHROME_PATH` 指定路径。两者均替换闲鱼写接口，不使用真实卖家账号。

@@ -24,6 +24,7 @@ export interface ProductCouponVM {
 }
 
 export interface ProductVM {
+  listingDeleteState?: 'pending' | 'deleted';
   id: string;
   accountId: string;
   externalProductRef?: string;

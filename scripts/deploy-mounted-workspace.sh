@@ -24,7 +24,7 @@ new=()
 for m in "$stage"/apps/api/migrations/*.sql; do
   [[ -f "$live/apps/api/migrations/${m##*/}" ]] && continue
   case "${m##*/}" in
-    077_product_auto_reply_enabled.sql|078_product_sync_window.sql|082_message_created_event_lookup.sql|083_listing_description_drafts.sql) new+=("$m");;
+    077_product_auto_reply_enabled.sql|078_product_sync_window.sql|082_message_created_event_lookup.sql|083_listing_description_drafts.sql|084_listing_delete_state.sql) new+=("$m");;
     *) echo 'unreviewed migration; refusing cutover' >&2; exit 1;;
   esac
 done

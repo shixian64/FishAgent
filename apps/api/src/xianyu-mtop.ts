@@ -89,7 +89,7 @@ export interface XianyuItemDetailOptions {
   referer?: string;
 }
 
-interface MtopRequestOptions { referer?: string; }
+interface MtopRequestOptions { referer?: string; singleAttempt?: boolean; }
 
 export interface XianyuChatImageUploadResult {
   success: boolean;
@@ -155,7 +155,7 @@ export class XianyuMtopClient {
    * The adapter owns payload construction; this client remains responsible for
    * cookies, signing, retries, response-cookie persistence and failure mapping.
    */
-  async callApi(adminId: string, accountId: string, api: string, version: string, data: Record<string, unknown>, extraParams: Record<string, string> = {}, options: { referer?: string } = {}): Promise<MtopResult> {
+  async callApi(adminId: string, accountId: string, api: string, version: string, data: Record<string, unknown>, extraParams: Record<string, string> = {}, options: MtopRequestOptions = {}): Promise<MtopResult> {
     return this.call(adminId, accountId, api, version, data, extraParams, options);
   }
 
@@ -538,7 +538,7 @@ export class XianyuMtopClient {
     }
     const dataValue = JSON.stringify(data);
     let lastError = 'MTOP_REQUEST_FAILED';
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < (requestOptions.singleAttempt ? 1 : 3); attempt += 1) {
       const isSellerRequest = isSellerApi(api);
       const isSellerOrders = api === SOLD_ORDERS_API;
       const documentUrl = requestOptions.referer ?? (isSellerRequest ? SELLER_ORDER_MANAGE_REFERER : 'https://www.goofish.com/im');
@@ -607,6 +607,9 @@ export class XianyuMtopClient {
         }
         const nextMetadata = cookieSnapshot ? metadataWithCookieSnapshot(requestMetadata, cookieSnapshot) : requestMetadata;
         if (cookieHeader !== initialCookieHeader || JSON.stringify(nextMetadata) !== JSON.stringify(initialMetadata)) { const saved = await this.saveCookie(adminId, accountId, cookieHeader, nextMetadata, credential); if (saved && credential) Object.assign(credential, saved); }
+        if (requestOptions.singleAttempt && !response.ok) {
+          return bindMtopCredential({ success:false, accountInvalid:false, errorCode:'MTOP_INVALID_RESPONSE', message:'Non-success HTTP response for mutation', cookieHeader }, credential);
+        }
         const raw = await response.text();
         let payload: Record<string, unknown>;
         try { payload = JSON.parse(raw) as Record<string, unknown>; }
@@ -633,7 +636,7 @@ export class XianyuMtopClient {
         }
         if (isTokenExpired(retMessage)) {
           lastError = retMessage;
-          if (setCookies.length > 0) continue;
+          if (setCookies.length > 0 && !requestOptions.singleAttempt) continue;
           const result = { success: false, accountInvalid: true, errorCode: 'MTOP_TOKEN_EXPIRED', message: retMessage || 'mtop token expired', response: payload, cookieHeader };
           await this.reportFailure({ adminId, accountId, api, recoveryRequest, credential, ...result });
           return bindMtopCredential(result, credential);

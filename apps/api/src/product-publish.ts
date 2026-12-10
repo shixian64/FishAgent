@@ -137,7 +137,8 @@ export class ProductPublishService {
       spm_cnt: 'a21ybx.publish.0.0',
       spm_pre: 'a21ybx.home.sidebar.1.46413da6EPl7v5',
       log_id: '46413da6EPl7v5',
-    });
+    }, { singleAttempt: true });
+    if (['MTOP_RETRY_EXHAUSTED', 'MTOP_INVALID_RESPONSE'].includes(publishResponse.errorCode ?? '')) throw new ServiceError(502, 'XIANYU_PUBLISH_UNKNOWN', '发布结果待核对，请先查看闲鱼在售列表，不要直接重复发布');
     if (!publishResponse.success) throw externalPublishError(publishResponse, '闲鱼商品发布失败');
     steps.push({ api: PRODUCT_PUBLISH_API, status: 'succeeded' });
     const itemId = findStringDeep(publishResponse.response?.data, 'itemId', 'item_id', 'itemID', 'id') ?? findStringDeep(publishResponse.response, 'itemId', 'item_id', 'itemID');

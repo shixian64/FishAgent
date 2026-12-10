@@ -1,0 +1,73 @@
+// Run from repo root: node --import tsx apps/web/scripts/e2e-listing-republish.mjs
+// Requires an isolated INVITE_TEST_DATABASE_URL. No live account or external writes.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtemp,readFile,rm,realpath} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {createServer} from 'vite';
+import {fixture} from '../../api/scripts/invite-registration/test-support.mjs';
+
+if (!process.env.INVITE_TEST_DATABASE_URL) throw Error('An isolated test PostgreSQL instance is required');
+const f = await fixture('postgres');
+const profile = await mkdtemp(path.join(tmpdir(),'fish-republish-'));
+let chrome, web, ws, exited;
+const sleep = ms=>new Promise(r=>setTimeout(r,ms));
+async function until(fn,label) {
+  const end=Date.now()+20000;
+  while(Date.now()<end){const value=await fn();if(value)return value;await sleep(100);}
+  throw Error('Timeout: '+label);
+}
+try {
+  const a=await f.actor('listing@example.test'), ac=await f.runtime.store.createAccount({adminId:a.id,platform:'xianyu',sellerRef:'12345'});
+  await f.runtime.store.updateAccount(a.id,ac.id,{status:'connected'});
+  const old=await f.runtime.store.createProduct({adminId:a.id,accountId:ac.id,status:'published',externalProductRef:'11123',title:'测试旧品',description:'旧描述',priceMinor:990});
+  const x=f.runtime.xianyu; let writes=0,publishes=0;
+  x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'11123',desc:'完整旧文'},sellerDO:{sellerId:'12345'}}}});
+  x.uploadChatImage=async()=>({success:true,url:'https://fixture.invalid/example.png'});
+  x.callApi=async(_admin,account,api,_v,body)=>{
+    assert.equal(account,ac.id);
+    if(api==='com.taobao.idle.item.delete'){assert.deepEqual(body,{itemId:'11123'});writes++;return {success:true,response:{data:{}}};}
+    if(api==='mtop.taobao.idle.kgraph.property.recommend')return {success:true,response:{data:{categoryPredictResult:{catId:'1',channelCatId:'2',catName:'测试'}}}};
+    assert.equal(api,'mtop.idle.pc.idleitem.publish');assert.equal(body.itemTextDTO.desc,'新版描述');publishes++;
+    return {success:true,response:{data:{itemId:'22234'}}};
+  };
+  process.env.VITE_API_PROXY_TARGET=f.origin;process.env.VITE_API_MODE='live';
+  web=await createServer({root:'apps/web',configFile:'apps/web/vite.config.ts',server:{host:'127.0.0.1',port:0},logLevel:'error'});
+  await web.listen();const origin='http://127.0.0.1:'+web.httpServer.address().port;
+  const chromePath=process.env.CHROME_PATH ?? path.join(process.env.ProgramFiles ?? 'C:/Program Files','Google/Chrome/Application/chrome.exe');
+  chrome=spawn(chromePath,['--headless=new','--no-first-run','--disable-background-networking','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore',windowsHide:true});
+  exited=once(chrome,'exit');
+  const debug=await until(async()=>{try{return (await readFile(path.join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]}catch{return false}},'isolated chrome');
+  const pages=await (await fetch('http://127.0.0.1:'+debug+'/json/list')).json();
+  ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
+  await new Promise((ok,fail)=>{ws.onopen=ok;ws.onerror=fail});
+  const calls=new Map();let i=0;
+  ws.onmessage=e=>{const m=JSON.parse(e.data);if(calls.has(m.id)){const [ok,fail]=calls.get(m.id);calls.delete(m.id);if(m.error)fail(Error(m.error.message));else ok(m.result)}};
+  const send=(method,params={})=>new Promise((ok,fail)=>{calls.set(++i,[ok,fail]);ws.send(JSON.stringify({id:i,method,params}))});
+  const run=async(expression)=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description);return r.result.value};
+  for(const kv of a.cookie.split('; ')){const [name,value]=kv.split('=');await send('Network.setCookie',{url:origin,name,value})}
+  await send('Page.navigate',{url:origin+'/products'});
+  const btn=(name)=>'Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==='+JSON.stringify(name)+')';
+  const click=async(name)=>{await until(()=>run('Boolean('+btn(name)+' && !'+btn(name)+'.disabled)'),name);await run(btn(name)+'.click()')};
+  const fill=async(selector,value)=>run('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
+  await click('测试旧品');await click('从闲鱼删除…');
+  assert.equal(await run(btn('确认永久删除')+'.disabled'),true);await click('取消');assert.equal(writes,0);
+  await click('从闲鱼删除…');await fill('section label input:not([type])','11123');await click('确认永久删除');
+  await until(()=>run('document.body.innerText.includes("闲鱼已接受删除")'),'archive feedback');
+  // A page reload proves both the tombstone and the reusable description are persisted.
+  await send('Page.reload');await click('测试旧品');await click('复制并修改后发布');
+  await until(()=>run('document.querySelector("textarea[aria-label=商品描述]")?.value==="完整旧文"'),'prefilled source');
+  assert.equal(Number(await run('document.querySelector("input[aria-label=售价]").value')),9.9);
+  await fill('textarea[aria-label=商品描述]','新版描述');
+  await run('(()=>{const e=document.querySelector("input[type=file]");const dt=new DataTransfer();dt.items.add(new File(["fixture"],"photo.png",{type:"image/png"}));e.files=dt.files;e.dispatchEvent(new Event("change",{bubbles:true}));})()');
+  await click('发布到闲鱼');await click('确认发布');
+  const active=await until(async()=>{const p=await f.runtime.store.listProducts(a.id,{accountId:ac.id,status:'published'});return p.items.find(i=>i.externalProductRef==='22234')},'new item persisted');
+  assert.equal(active.description,'新版描述');assert.equal((await f.runtime.store.getProduct(a.id,old.id)).status,'archived');
+  assert.equal(writes,1);assert.equal(publishes,1);console.log('PASS Chrome -> API -> PostgreSQL: confirm/cancel, delete, reload, clone, edit, publish new ID (platform fixture)');
+} finally {
+  ws?.close();chrome?.kill();if(exited)await exited;await web?.close();await f.close();
+  const resolved=await realpath(profile);if(path.dirname(resolved).toLowerCase()===(await realpath(tmpdir())).toLowerCase() && path.basename(resolved).startsWith('fish-republish-'))
+    await rm(resolved,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+}

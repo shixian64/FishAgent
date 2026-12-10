@@ -76,6 +76,7 @@ export interface ProductsController {
   setFilters: (filters: ProductFilters | ((previous: ProductFilters) => ProductFilters)) => void;
   setKeyword: (keyword: string) => void;
   reload: () => Promise<void>;
+  refreshOpenProduct: (id: string) => Promise<void>;
   openProduct: (productId: string) => Promise<void>;
   closeProduct: () => void;
   openXianyuDetail: (productId: string) => Promise<void>;
@@ -144,6 +145,12 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     }
   }, [productsApi]);
 
+  // A mutation can finish after the user closed the panel or changed products.
+  const refreshOpenProduct = useCallback(async (id: string) => {
+    const request = detailRequestId.current;
+    const data = await productsApi.getDetail(id);
+    if (request === detailRequestId.current) setDetail(current => current.productId === id ? {phase:'success', productId:id, data, error:null} : current);
+  }, [productsApi]);
   const closeProduct = useCallback(() => { detailRequestId.current += 1; setDetail({ phase: 'idle', data: null, error: null }); }, []);
   const openXianyuDetail = useCallback(async (productId: string) => {
     const currentRequest = ++xianyuDetailRequestId.current;
@@ -323,5 +330,5 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
   }, [productsApi, reload]);
   const clearMutation = useCallback(() => setMutation({ phase: 'idle', error: null }), []);
 
-  return { filters, setFilters, setKeyword, reload, openProduct, closeProduct, openXianyuDetail, syncXianyuDetail, closeXianyuDetail, createDraft, updateDraft, setAutoReplyEnabled, replyWriteError, updateKnowledgeBase, generateKnowledgeBaseFromConversations, optimizeKnowledgeBase, publishProduct, previewProduct, optimizeDescription, syncFromXianyu, syncError, clearMutation, state, detail, xianyuDetail, mutation };
+  return { filters, setFilters, setKeyword, reload, refreshOpenProduct, openProduct, closeProduct, openXianyuDetail, syncXianyuDetail, closeXianyuDetail, createDraft, updateDraft, setAutoReplyEnabled, replyWriteError, updateKnowledgeBase, generateKnowledgeBaseFromConversations, optimizeKnowledgeBase, publishProduct, previewProduct, optimizeDescription, syncFromXianyu, syncError, clearMutation, state, detail, xianyuDetail, mutation };
 }

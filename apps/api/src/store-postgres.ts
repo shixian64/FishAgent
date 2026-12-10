@@ -1227,6 +1227,20 @@ export class PostgresStore implements Store {
     if (!product) throw new Error('PRODUCT_CREATE_READBACK_FAILED');
     return product;
   }
+  async transitionListingDelete(input: import('./domain.js').ListingDeleteTransition): Promise<boolean> {
+    const { adminId, accountId, productId, itemId, change } = input;
+    const claim = change.to === 'pending';
+    const result = await this.pool.query(`update products.products p set
+      listing_delete_state=$5, ${claim ? 'description=coalesce($7,description),' : ''} config_version=config_version+1, updated_at=now(),
+      status=case when $5='deleted' then 'archived' else status end
+      where p.id=$1 and account_id=$2 and external_product_ref=$3 and status='published'
+      and exists(select 1 from auth.account_scopes s where s.account_id=p.account_id and s.admin_id=$4
+        and s.status='active' and (s.expires_at is null or s.expires_at>now()))
+      and ${claim ? 'listing_delete_state is null and config_version=$6' : "listing_delete_state='pending'"}`,
+      [productId, accountId, itemId, adminId, change.to === 'rejected' ? null : change.to, ...(change.to === 'pending' ? [change.version, change.description ?? null] : [])]);
+    return result.rowCount === 1;
+  }
+
   async updateProduct(input: { adminId: string; productId: string; expectedConfigVersion: number; patch: ProductPatch }): Promise<ProductRecord | undefined> {
     const current = await this.pool.query('select account_id from products.products where id=$1', [input.productId]);
     if (!current.rows[0]) return undefined;
@@ -1304,7 +1318,7 @@ export class PostgresStore implements Store {
   private async upsertListing(client: PoolClient, accountId: string, item: XianyuProductItem, syncedAt: string): Promise<ProductUpsertResult> {
     const knownRefs = [...new Set([item.externalProductRef, ...(item.externalProductRefs ?? [])].map(value => String(value ?? '').trim()).filter(Boolean))];
     const find = () => client.query(`select * from products.products
-      where account_id=$1 and (external_product_ref = any($2::text[]) or (attributes_json #> '{xianyu,externalProductRefs}') ?| $2::text[])
+      where account_id=$1 and ((external_product_ref = any($2::text[]) and (listing_delete_state is null or external_product_ref=$3)) or (listing_delete_state is null and (attributes_json #> '{xianyu,externalProductRefs}') ?| $2::text[]))
       order by (external_product_ref=$3) desc nulls last,(external_product_ref = any($2::text[])) desc nulls last,updated_at desc,id
       limit 1 for update`, [accountId, knownRefs, item.externalProductRef]);
     let row = (await find()).rows[0];
@@ -1319,6 +1333,7 @@ export class PostgresStore implements Store {
       if (!row) throw new Error('PRODUCT_SYNC_CONCURRENT_CHANGE');
     }
     const existing = this.toProduct(row);
+    if (existing.listingDeleteState) return { action: 'unchanged', product: existing };
     if (existing.source === 'local' && existing.status === 'draft') return { action: 'skipped_local_draft', product: existing };
     const listing = projectListing(item, existing);
     const changed = listingChanged(existing, listing);
@@ -2855,7 +2870,7 @@ export class PostgresStore implements Store {
   }
   private toProduct(row: Row): ProductRecord {
     const attributes = row.attributes_json && typeof row.attributes_json === 'object' && !Array.isArray(row.attributes_json) ? row.attributes_json as Record<string, unknown> : {};
-    return { id: String(row.id), accountId: String(row.account_id), externalProductRef: row.external_product_ref ? String(row.external_product_ref) : undefined, title: String(row.title), description: row.description ? String(row.description) : undefined, categoryCode: row.category_code ? String(row.category_code) : undefined, attributes: { ...attributes }, autoReplyEnabled: row.auto_reply_enabled === true, defaultReplyTemplate: row.default_reply_template ? String(row.default_reply_template) : undefined, knowledgeBase: row.knowledge_base ? String(row.knowledge_base) : undefined, configVersion: Number(row.config_version ?? 1), priceMinor: row.price_minor === null || row.price_minor === undefined ? undefined : Number(row.price_minor), status: row.status as ProductRecord['status'], source: (row.source ?? 'local') as ProductRecord['source'], lastSyncedAt: iso(row.last_synced_at), xianyuUpdatedAt: iso(row.xianyu_updated_at), xianyuListRank: row.xianyu_list_rank === null || row.xianyu_list_rank === undefined ? undefined : Number(row.xianyu_list_rank), sourcePayloadDigest: row.source_payload_digest ? String(row.source_payload_digest) : undefined, createdAt: new Date(String(row.created_at)).toISOString(), updatedAt: new Date(String(row.updated_at)).toISOString(), skuCount: Number(row.sku_count ?? 0), assetCount: Number(row.asset_count ?? 0), couponBatches: this.toProductCouponBatches(row.coupon_batches) };
+    return { id: String(row.id), accountId: String(row.account_id), externalProductRef: row.external_product_ref ? String(row.external_product_ref) : undefined, title: String(row.title), description: row.description ? String(row.description) : undefined, categoryCode: row.category_code ? String(row.category_code) : undefined, attributes: { ...attributes }, listingDeleteState: row.listing_delete_state === 'pending' || row.listing_delete_state === 'deleted' ? row.listing_delete_state : undefined, autoReplyEnabled: row.auto_reply_enabled === true, defaultReplyTemplate: row.default_reply_template ? String(row.default_reply_template) : undefined, knowledgeBase: row.knowledge_base ? String(row.knowledge_base) : undefined, configVersion: Number(row.config_version ?? 1), priceMinor: row.price_minor === null || row.price_minor === undefined ? undefined : Number(row.price_minor), status: row.status as ProductRecord['status'], source: (row.source ?? 'local') as ProductRecord['source'], lastSyncedAt: iso(row.last_synced_at), xianyuUpdatedAt: iso(row.xianyu_updated_at), xianyuListRank: row.xianyu_list_rank === null || row.xianyu_list_rank === undefined ? undefined : Number(row.xianyu_list_rank), sourcePayloadDigest: row.source_payload_digest ? String(row.source_payload_digest) : undefined, createdAt: new Date(String(row.created_at)).toISOString(), updatedAt: new Date(String(row.updated_at)).toISOString(), skuCount: Number(row.sku_count ?? 0), assetCount: Number(row.asset_count ?? 0), couponBatches: this.toProductCouponBatches(row.coupon_batches) };
   }
   private toAutoReplyProduct(row: Row): AutoReplyProductContext {
     return {

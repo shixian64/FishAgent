@@ -1,3 +1,4 @@
+import { deleteListing } from './listing-delete.js';
 import { listingDescriptionProduct, readListingDescription, saveDescriptionDraft } from './listing-description.js';
 import { isRoutineAudit } from './record-retention-policy.js';
 import { VerificationRuntime, type VerificationRuntimeOptions } from './verification-runtime.js';
@@ -1645,6 +1646,12 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     return undefined;
   }
 
+  const deleteMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/delete-listing$/);
+  if (deleteMatch && ctx.method === 'POST') {
+    const adminId = authContext.admin.id;
+    return mutation(runtime, ctx, authContext, undefined, async () => success(ctx, await deleteListing(runtime.store, runtime.xianyu,
+      { adminId, productId: decodeURIComponent(deleteMatch[1]), body: ctx.body, requestId: ctx.requestId, traceId: ctx.traceId })));
+  }
   const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read))?$/);
   if (descriptionMatch && (ctx.method === 'GET' && !descriptionMatch[2] || ctx.method === 'POST')) {
     response.setHeader('Cache-Control','private, no-store');

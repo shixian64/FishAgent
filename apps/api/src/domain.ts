@@ -113,7 +113,13 @@ export interface ProductCouponBatchSummary {
   label?: string;
 }
 
+export interface ListingDeleteTransition {
+  adminId: string; accountId: string; productId: string; itemId: string;
+  change: { to: 'pending'; version: number; description?: string } | { to: 'deleted' | 'rejected' };
+}
+
 export interface ProductRecord {
+  listingDeleteState?: 'pending' | 'deleted';
   autoReplyEnabled: boolean;
   id: string;
   accountId: string;
@@ -1609,6 +1615,7 @@ export interface Store {
     priceMinor?: number;
     status?: ProductStatus;
   }): Promise<ProductRecord>;
+  transitionListingDelete(input: ListingDeleteTransition): Promise<boolean>;
   updateProduct(input: { adminId: string; productId: string; expectedConfigVersion: number; patch: ProductPatch }): Promise<ProductRecord | undefined>;
   upsertExternalProduct(input: { adminId: string; accountId: string; item: XianyuProductItem; syncedAt: string }): Promise<ProductUpsertResult>;
   productSyncWindow(adminId: string, accountId: string, pageSize: number, cursor?: string): Promise<ProductSyncWindow | undefined>;

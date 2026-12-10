@@ -904,11 +904,13 @@ export class MemoryStore implements Store {
     const knownRefs = externalProductRefs(item);
     const candidates = [...products.values()].filter(p => p.accountId === accountId);
     const existing = candidates.find(p => p.externalProductRef === item.externalProductRef)
-      ?? candidates.find(p => p.externalProductRef && knownRefs.includes(p.externalProductRef))
+      ?? candidates.find(p => !p.listingDeleteState && p.externalProductRef && knownRefs.includes(p.externalProductRef))
       ?? candidates.find(p => {
+        if (p.listingDeleteState) return false;
         const attrs = p.attributes.xianyu as { externalProductRefs?: unknown } | undefined;
         return Array.isArray(attrs?.externalProductRefs) && attrs.externalProductRefs.some(ref => knownRefs.includes(ref));
       });
+    if (existing?.listingDeleteState) return { action: 'unchanged', product: existing };
     if (existing?.source === 'local' && existing.status === 'draft') return { action: 'skipped_local_draft', product: existing };
     const listing = projectListing(item, existing);
     const changed = !existing || listingChanged(existing, listing);
@@ -928,6 +930,20 @@ export class MemoryStore implements Store {
       if (product.accountId === accountId && product.source === 'xianyu') product.xianyuListRank = undefined;
     }
   }
+  async transitionListingDelete(input: import('./domain.js').ListingDeleteTransition): Promise<boolean> {
+    if (!await this.hasAccountScope(input.adminId, input.accountId)) return false;
+    const p = this.products.get(input.productId);
+    if (!p || p.accountId !== input.accountId || p.externalProductRef !== input.itemId || p.status !== 'published') return false;
+    const { change } = input;
+    if (change.to === 'pending' ? p.listingDeleteState || p.configVersion !== change.version : p.listingDeleteState !== 'pending') return false;
+    if (change.to === 'pending' && change.description !== undefined) p.description = change.description;
+    p.listingDeleteState = change.to === 'rejected' ? undefined : change.to;
+    if (change.to === 'deleted') p.status = 'archived';
+    p.configVersion++;
+    p.updatedAt = new Date().toISOString();
+    return true;
+  }
+
   async updateProduct(input: { adminId: string; productId: string; expectedConfigVersion: number; patch: ProductPatch }): Promise<ProductRecord | undefined> {
     const product = this.products.get(input.productId);
     if (!product) return undefined;

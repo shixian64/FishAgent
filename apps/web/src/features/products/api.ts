@@ -15,6 +15,7 @@ export interface ListingDescriptionApi {
 }
 
 export interface ProductsApi {
+  deleteListing?(product: ProductVM, confirmItemId: string): Promise<{status: 'deleted'; itemId: string}>;
   listingDescription?: ListingDescriptionApi;
   list(filters?: ProductFilters): Promise<ProductsPageVM>;
   getDetail(productId: string): Promise<ProductVM>;
@@ -96,6 +97,7 @@ interface ApiEnvelope<T> {
 }
 
 interface ProductPayload {
+  listingDeleteState?: ProductVM['listingDeleteState'];
   id: string;
   accountId: string;
   externalProductRef?: string;
@@ -235,6 +237,7 @@ function toProductVM(product: ProductPayload): ProductVM {
   return {
     id: product.id,
     accountId: product.accountId,
+    listingDeleteState: product.listingDeleteState,
     externalProductRef: product.externalProductRef,
     title: product.title,
     description: product.description,
@@ -411,6 +414,12 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
   const listingPath = (id: string) => '/api/v1/products/' + encodeURIComponent(id) + '/listing-description';
   const listingPost = async <T>(path: string, body?: unknown): Promise<T> => unwrapEnvelope(await requireTransportMethod(transport, 'post')<ApiEnvelope<T>>(path, body, {headers:{'Idempotency-Key':idempotencyKey('listing-description')}}));
   return {
+    async deleteListing(product, confirmItemId) {
+      return unwrapEnvelope(await requireTransportMethod(transport, 'post')<ApiEnvelope<{status:'deleted';itemId:string}>>(
+        '/api/v1/products/' + encodeURIComponent(product.id) + '/delete-listing',
+        {accountId:product.accountId, configVersion:product.configVersion, confirmItemId},
+        {headers:{'Idempotency-Key':idempotencyKey('delete-listing')}}));
+    },
     listingDescription: {
       async load(id) { return unwrapEnvelope(await transport.get<ApiEnvelope<{itemId:string;draft:ListingDescriptionDraft|null}>>(listingPath(id))); },
       read: id => listingPost(listingPath(id) + '/read'),
