@@ -16,6 +16,7 @@
     "test:e2e:chrome:brand-block": "node scripts/e2e-brand-block-chrome.mjs",
     "test:e2e:chrome:dashboard": "node scripts/e2e-dashboard-chrome.mjs",
     "test:e2e:chrome:dashboard:fullchain": "node scripts/e2e-dashboard-fullchain.mjs",
+    "test:e2e:products:native": "node scripts/native-product-regression.mjs",
     "test:e2e:chrome:products": "node scripts/e2e-products-chrome.mjs",
     "test:visual:product-publish": "node scripts/visual-regression-product-publish.mjs",
     "test:e2e:chrome:product-automation": "node scripts/e2e-product-automation-chrome.mjs",

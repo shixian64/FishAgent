@@ -31,13 +31,12 @@ jobs:
             echo "$key=postgres://postgres:$dbpw@127.0.0.1:55432/postgres" >> "$GITHUB_ENV"
           done
       - run: node apps/api/scripts/migrate.mjs
-      - run: node --import tsx --test apps/api/scripts/listing-*.test.mjs apps/api/scripts/product-publish.test.ts tools/listing-description-helper/fill.test.mjs apps/api/scripts/product-sync-window.test.ts apps/api/scripts/order-delivery-state.test.ts apps/api/scripts/auto-reply-agent.test.ts apps/api/scripts/auto-reply-product-gate.test.ts apps/api/scripts/product-auto-reply-setting.test.ts
-      - run: npm --workspace apps/web run test -- src/features/products src/features/accounts/api.test.ts
-      - name: Verify delete and republish against Chrome and PostgreSQL (platform fixture)
+      - run: node --import tsx --test apps/api/scripts/listing-*.test.mjs apps/api/scripts/product-publish.test.ts tools/listing-description-helper/fill.test.mjs apps/api/scripts/product-sync-window.test.ts apps/api/scripts/order-delivery-state.test.ts apps/api/scripts/auto-reply-agent.test.ts apps/api/scripts/auto-reply-product-gate.test.ts apps/api/scripts/product-auto-reply-setting.test.ts apps/api/scripts/product-draft-metadata.test.ts
+      - run: npm --workspace apps/web test
+      - name: Verify native product workflows against Chrome and PostgreSQL (platform fixtures)
         run: |
           export CHROME_PATH="$(command -v google-chrome)"
-          node --import tsx apps/web/scripts/e2e-listing-republish.mjs
-          REPUBLISH_E2E_LOST_ACK=1 node --import tsx apps/web/scripts/e2e-listing-republish.mjs
+          npm --workspace apps/web run test:e2e:products:native
       - name: Verify in-place description write and recovery in Chrome (provider fixture)
         env:
           LISTING_XGJ_E2E: '1'
