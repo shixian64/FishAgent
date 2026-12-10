@@ -121,11 +121,11 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     const query = listQuery.current;
     if (!query) return;
     const currentRequest = ++requestId.current;
-    setState((previous) => ({ ...previous, phase: 'loading', error: null }));
+    setState((previous) => ({ ...previous, phase: 'loading', listedProductIds: undefined, error: null }));
     try {
       const data = await query.api.list(query.filters);
       if (currentRequest !== requestId.current) return;
-      setState(previous => ({ phase: data.items.length === 0 ? 'empty' : 'success', data: { ...data, items: mergeProductRows(data.items, previous.data?.items ?? []) }, error: null }));
+      setState(previous => ({ listedProductIds: data.items.map(row => row.id), phase: data.items.length === 0 ? 'empty' : 'success', data: { ...data, items: mergeProductRows(data.items, previous.data?.items ?? []) }, error: null }));
     } catch (error) {
       if (currentRequest !== requestId.current) return;
       const normalized = toProductsLoadError(error);

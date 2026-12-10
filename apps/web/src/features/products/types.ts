@@ -142,6 +142,8 @@ export interface ProductsLoadError {
 }
 
 export interface ProductsQueryState {
+  /** Fresh on each completed list read; unchanged by local row patches. */
+  listedProductIds?: readonly string[];
   phase: ProductsLoadPhase;
   data: ProductsPageVM | null;
   error: ProductsLoadError | null;

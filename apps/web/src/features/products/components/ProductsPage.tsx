@@ -28,6 +28,8 @@ import '../../product-automation/product-automation.css';
 
 const EMPTY_PRODUCTS: NonNullable<ReturnType<typeof useProductsController>['state']['data']>['items'] = [];
 
+type AutomationSummary = { label: string; detail: string; tone: 'ok' | 'warn' | 'muted' };
+
 export interface ProductsPageProps { api?: ProductsApi; accountsApi?: AccountsApi; automationApi?: ProductAutomationApi; }
 
 export function ProductsPage(props: ProductsPageProps) {
@@ -54,7 +56,7 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
   const [automationErrorToast, setAutomationErrorToast] = useState<string | null>(null);
   const [syncCursor, setSyncCursor] = useState<string>();
   const [syncToast, setSyncToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
-  const [automationSummaries, setAutomationSummaries] = useState<Record<string, { label: string; detail: string; tone: 'ok' | 'warn' | 'muted' }>>({});
+  const [automationSummaries, setAutomationSummaries] = useState<Record<string, AutomationSummary>>({});
   const { setFilters } = controller;
   const automationController = useProductAutomationController({ api: automationApi, accountId: currentAccountId ?? undefined, productId: automationProductId });
 
@@ -110,24 +112,33 @@ function AccountProductsPage({ api: providedApi, automationApi: providedAutomati
   }, [controller.state.phase, products, selectedProductIds]);
   const contextMissing = !accountsLoading && !accountsError && !currentAccountId;
 
+  const listedIds = controller.state.listedProductIds;
   useEffect(() => {
     let cancelled = false;
-    if (!currentAccountId || products.length === 0) {
-      setAutomationSummaries({});
-      return () => { cancelled = true; };
-    }
-    void Promise.all(products.map(async (product) => {
-      try {
-        const config = await automationApi.getConfig(product.id);
-        const enabled = [config.delivery, config.reprice, config.gift, config.review].filter((rule) => rule.enabled).length;
-        const detail = enabled ? `${config.delivery.enabled ? '发货 ✓' : '发货 —'}　${config.reprice.enabled ? '改价 ✓' : '改价 —'}　${config.gift.enabled ? '赠品 ✓' : '赠品 —'}　${config.review.enabled ? `求评 ${config.review.reviewInitialMinutes ?? 72 * 60}分钟/${config.review.reviewMaxCount ?? 1}次` : '求评 —'}` : '';
-        return [product.id, { label: enabled ? `${enabled}/4 已启用` : '未配置', detail, tone: enabled > 0 ? 'ok' : 'muted' }] as const;
-      } catch {
-        return [product.id, { label: '读取失败', detail: '自动化配置暂不可用', tone: 'warn' }] as const;
+    let next = 0;
+    setAutomationSummaries({});
+    if (!listedIds?.length) return;
+    const ids = listedIds;
+    async function loadNext() {
+      while (!cancelled && next < ids.length) {
+        const id = ids[next++];
+        if (id === undefined) return;
+        let summary: AutomationSummary;
+        try {
+          const config = await automationApi.getConfig(id);
+          const enabled = [config.delivery, config.reprice, config.gift, config.review].filter((rule) => rule.enabled).length;
+          const detail = enabled ? `${config.delivery.enabled ? '发货 ✓' : '发货 —'}　${config.reprice.enabled ? '改价 ✓' : '改价 —'}　${config.gift.enabled ? '赠品 ✓' : '赠品 —'}　${config.review.enabled ? `求评 ${config.review.reviewInitialMinutes ?? 72 * 60}分钟/${config.review.reviewMaxCount ?? 1}次` : '求评 —'}` : '';
+          summary = { label: enabled ? `${enabled}/4 已启用` : '未配置', detail, tone: enabled ? 'ok' : 'muted' };
+        } catch {
+          summary = { label: '读取失败', detail: '自动化配置暂不可用', tone: 'warn' };
+        }
+        if (!cancelled) setAutomationSummaries(previous => ({ ...previous, [id]: summary }));
       }
-    })).then((entries) => { if (!cancelled) setAutomationSummaries(Object.fromEntries(entries)); });
+    }
+    // Keep the catalog interactive and publish each result without waiting for the slowest row.
+    for (let i = 0; i < Math.min(4, ids.length); i++) void loadNext();
     return () => { cancelled = true; };
-  }, [automationApi, currentAccountId, products]);
+  }, [automationApi, listedIds]);
 
   const closeSecondaryOverlays = () => {
     setDrawer(null);

@@ -57,7 +57,10 @@ try {
   const btn=(name)=>'Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==='+JSON.stringify(name)+')';
   const click=async(name)=>{await until(()=>run('(()=>{const b='+btn(name)+';if(!b||b.disabled)return false;b.click();return true})()'),name)};
   const fill=async(selector,value)=>run('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
-  if(process.env.CATALOG_QUERY_E2E==='1'){
+  if(process.env.CATALOG_SUMMARIES_E2E==='1'){
+    const {catalogSummariesScenario}=await import('./catalog-summaries-scenario.mjs');
+    await catalogSummariesScenario({f,a,ac,old,send,run,fill,until});
+  } else if(process.env.CATALOG_QUERY_E2E==='1'){
     const {catalogQueryScenario}=await import('./catalog-query-scenario.mjs');
     await catalogQueryScenario({f,a,ac,old,send,run,fill,until});
   } else if(process.env.BATCH_SELECTION_E2E==='1'){
