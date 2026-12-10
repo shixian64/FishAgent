@@ -57,7 +57,24 @@ try {
   const btn=(name)=>'Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==='+JSON.stringify(name)+')';
   const click=async(name)=>{await until(()=>run('(()=>{const b='+btn(name)+';if(!b||b.disabled)return false;b.click();return true})()'),name)};
   const fill=async(selector,value)=>run('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
-  if(process.env.LISTING_XGJ_E2E==='1'){
+  if(process.env.LISTING_MANUAL_E2E==='1'){
+    const input='textarea[aria-label=修改稿]', changed='新的描述\n保留换行';
+    const visible=text=>until(()=>run('document.body.innerText.includes('+JSON.stringify(text)+')'),text);
+    await click('测试旧品');await click('编辑闲鱼描述');
+    await until(()=>run('document.querySelector("textarea[aria-label=修改稿]")?.value==="完整旧文"'),'original description');
+    assert.equal(await run('document.body.innerText.includes("闲管家")'),false);
+    await fill(input,changed);await click('保存草稿');await visible('草稿已保存');
+    assert.equal((await f.runtime.store.getDescriptionDraft(a.id,old.id,old.externalProductRef)).text,changed);
+    await run('Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async()=>{throw new Error("clipboard denied")}}});true');
+    await click('复制待更新文案');await visible('浏览器未允许自动复制');
+    await until(()=>run('document.activeElement.matches("textarea[aria-label=修改稿]") && document.activeElement.selectionStart===0 && document.activeElement.selectionEnd===document.activeElement.value.length'),'fallback selected');
+    let online='其他修改';
+    x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'11123',desc:online},sellerDO:{sellerId:'12345'}}}});
+    await click('复制待更新文案');await visible('线上描述已变化，请先对照');
+    online=changed;await click('重新读取并核对');await visible('原商品线上描述与已保存的草稿一致');
+    assert.equal(writes,0);assert.equal(publishes,0);
+    console.log('PASS manual description: persisted draft, denied clipboard fallback, conflict and original-link verification');
+  } else if(process.env.LISTING_XGJ_E2E==='1'){
     const {xgjScenario}=await import('./xgj-browser-scenario.mjs');
     await xgjScenario({f,a,ac,old,profile,run,send,click,fill,until,dialogs,lost});
   } else {

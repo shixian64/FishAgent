@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ListingDescriptionApi, ListingDescriptionDraft } from '../api';
 import type { ProductVM } from '../types';
 import { toProductsMutationError } from '../controller';
@@ -25,6 +25,14 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
   const [notice,setNotice] = useState('');
   const [error,setError] = useState('');
   const [retry,setRetry] = useState(0);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const [manualCopy,setManualCopy] = useState(false);
+  useEffect(() => {
+    if (manualCopy && !busy) {
+      editor.current?.focus();
+      editor.current?.select();
+    }
+  }, [manualCopy,busy]);
   const dirty = base !== null && (text !== (saved?.text ?? base) || (saved !== null && saved.base !== base));
   const read = async () => {
     const live = await api.read(product.id);
@@ -52,7 +60,7 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
   },[api,product.id,itemId,retry]);
   async function action(fn:()=>Promise<void>) {
     if (busy) return;
-    setBusy(true); setError(''); setNotice(''); setPreviewPermit(null); setMatchedOperation(null);
+    setBusy(true); setManualCopy(false); setError(''); setNotice(''); setPreviewPermit(null); setMatchedOperation(null);
     try { await fn(); } catch(e) {setError(errorMessage(e));}
     finally {setBusy(false);}
   }
@@ -77,25 +85,30 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
     if (comparison !== 'unchanged') { setNotice(comparison === 'matches' ? '原商品当前描述已与草稿一致，无需提交。' : '线上描述已变化，请先对照后再准备修改。'); return; }
     if (mode === 'file' && !live.sellerVerified) throw Error('无法核实账号与卖家身份，不能导出辅助填写文件。可复制文案后由卖家手动核对。');
     if (mode === 'copy') {
-      await navigator.clipboard.writeText(saved.text);
-      setNotice('已复制。请在闲鱼原商品的编辑页粘贴并保存，然后返回核对。');
+      try {
+        await navigator.clipboard.writeText(saved.text);
+        setNotice('已复制。请在闲鱼原商品的编辑页粘贴并保存，然后返回核对。');
+      } catch {
+        setManualCopy(true);
+        setNotice('浏览器未允许自动复制。修改稿已选中，请手动复制，再到闲鱼原商品的编辑页粘贴并保存。');
+      }
     } else {
       const url = URL.createObjectURL(new Blob([JSON.stringify({format:'fishagent-listing-description-v1',itemId,base:saved.base,text:saved.text})],{type:'application/json'}));
       const a=document.createElement('a'); a.href=url; a.download='listing-description-'+itemId+'.json'; a.click(); window.setTimeout(()=>URL.revokeObjectURL(url),30000);
-      setNotice('草稿已导出，未提交。可用浏览器助手填写原商品编辑页，或用闲管家工具预览后提交。');
+      setNotice('草稿已导出，未提交。请用浏览器助手填写原商品编辑页，核对后在闲鱼保存。');
     }
   }
   const comparison = base !== null && remote ? compareDescription(base,text,remote.description) : null;
   return <div className="products-detail-backdrop"><aside className="products-detail-panel" role="dialog" aria-modal="true" aria-label="编辑闲鱼描述">
     <header><div><p className="eyebrow">原商品 · {itemId}</p><h2>编辑闲鱼描述</h2><p>{product.title}</p></div>
     <button className="btn ghost" disabled={busy} onClick={()=>{if(!dirty || window.confirm('尚有未保存的修改，确定放弃？')) onClose();}}>关闭</button></header>
-    <div className="products-detail-body"><p>保存草稿只写入 FishAgent。只有管理员单独开通此商品的管家写入，且核对通过后，才可确认写回原描述。未开通时可使用闲鱼原生页面或导出草稿。</p>
-    <details><summary>导出草稿的两种用法</summary><p><a download href="/downloads/fishagent-listing-helper.zip">下载 Chrome / Edge 助手</a>，解压后在浏览器扩展管理页加载该目录。导出文案文件，在闲鱼原商品编辑页点选描述框，再通过助手选择文件填写。若页面不支持，请使用复制方式。已开通闲管家的管理员也可用 edit_listing.py 的 --listing-draft 参数预览同一份文件；这不会自动提交。文件包含原文和修改稿，请勿公开分享。</p></details>
+    <div className="products-detail-body"><p>保存草稿只写入 FishAgent。要保留原链接，请复制文案，在闲鱼卖家端编辑原商品并保存，再回这里点「重新读取并核对」。不需要订购服务，也不需要删除重发。</p>
+    <details><summary>用浏览器助手填写描述（可选）</summary><p><a download href="/downloads/fishagent-listing-helper.zip">下载 Chrome / Edge 助手</a>，解压后在浏览器扩展管理页加载该目录。导出辅助填写文件，在闲鱼原商品编辑页点选描述框，再通过助手选择文件填写。助手不会提交；若网页版没有编辑入口，可在闲鱼 App 修改。文件包含原文和修改稿，请勿公开分享。</p></details>
     <section><h3>线上描述（最近一次读取）</h3><p style={{whiteSpace:'pre-wrap'}}>{remote ? remote.description || '（空描述）' : busy ? '读取中…' : '尚未取得线上原文'}</p>
     {remote && <small>核对时间：{new Date(remote.checkedAt).toLocaleString()}</small>}</section>
     {comparison === 'conflict' && <section role="alert"><strong>线上描述已变化，不能用旧版本直接覆盖。</strong><details><summary>查看草稿的原始基线</summary><p style={{whiteSpace:'pre-wrap'}}>{base}</p></details>
     <button type="button" className="btn ghost" disabled={busy} onClick={()=>{if(remote && window.confirm('保留编辑区的文案，以当前线上描述作为新基线？')) {setBase(remote.description);setNotice('已采用新基线，请对照后保存草稿。');}}}>保留我的文案，采用线上新基线</button></section>}
-    <label>修改稿<textarea aria-label="修改稿" rows={9} style={{width:'100%'}} disabled={busy || base===null} value={text} maxLength={20000} onChange={e=>{setText(e.target.value);setPreviewPermit(null);setNotice('');}}/></label>
+    <label>修改稿<textarea ref={editor} aria-label="修改稿" rows={9} style={{width:'100%'}} disabled={busy || base===null} value={text} maxLength={20000} onChange={e=>{setText(e.target.value);setManualCopy(false);setPreviewPermit(null);setNotice('');}}/></label>
     <div className="products-toolbar-actions"><button className="btn primary" disabled={!ready || busy || base===null || !text.trim() || !dirty} onClick={()=>void action(async()=>{
       const draft=await api.save(product.id,itemId,{base:base!,text,revision:saved?.revision ?? 0}); setSaved(draft); setNotice('草稿已保存到 FishAgent，尚未推送。');
     })}>保存草稿</button>

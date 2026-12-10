@@ -76,4 +76,6 @@ FishAgent 采用 AGPL-3.0-only 发布。详见 [许可证](LICENSE) 和 [第三�
 - 升级先应用迁移 `084_listing_delete_state.sql` 和 `085_listing_republish.sql`。回滚应用时保留该列和旧记录，旧版本不识别删除状态，应暂停旧版商品同步直至升级恢复。本地备份不能恢复平台已删除的链接。
 - 隔离回归：配置专用 `INVITE_TEST_DATABASE_URL`（需要创建临时测试库的权限），运行 `node --import tsx --test apps/api/scripts/listing-delete.test.mjs` 和 `node --import tsx apps/web/scripts/e2e-listing-republish.mjs`。后者使用本机 Chrome，可通过 `CHROME_PATH` 指定路径。两者均替换闲鱼写接口，不使用真实卖家账号。
 
-闲管家渠道能否保留原链接修改、如何离线核对授权店铺和商品编号，见[闲管家接入与商品写回分析](docs/xgj-product-management.md)。
+**只改描述，不用删除重发，也不需要付费服务。** 点击商品标题 →「编辑闲鱼描述」→「保存草稿」→「复制待更新文案」。在闲鱼卖家端打开同一件商品，粘贴并保存，再回 FishAgent 点「重新读取并核对」。如果浏览器不允许自动复制，编辑器会选中修改稿供手动复制。遇到线上原文已变化的提示时，先对照新旧内容，不要覆盖他人的修改。保存本地草稿或成功复制都不代表闲鱼已更新。
+
+已有第三方授权的部署可另见[闲管家接入说明](docs/xgj-product-management.md)；上述手动流程不依赖它。
