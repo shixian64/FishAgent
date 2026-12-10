@@ -1,4 +1,4 @@
-import { applyXgjDraft, writeEnabled, previewBinding, previewXgjDraft } from './xgj-description-preview.js';
+import { reconcileXgjDraft, applyXgjDraft, writeEnabled, previewBinding, previewXgjDraft } from './xgj-description-preview.js';
 import { deleteListing, previewDeleteListing, reconcileDeleteListing } from './listing-delete.js';
 import { listingDescriptionProduct, readListingDescription, saveDescriptionDraft } from './listing-description.js';
 import { isRoutineAudit } from './record-retention-policy.js';
@@ -75,7 +75,7 @@ import { XianyuPasswordHttp } from './xianyu-password-http.js';
 import {OfficialPasswordDeviceFactory} from './password-device-sdk.js';
 
 export interface AppRuntime {
-  xgjPreview: { binding: typeof previewBinding; check: typeof previewXgjDraft; apply: typeof applyXgjDraft };
+  xgjPreview: { binding: typeof previewBinding; check: typeof previewXgjDraft; reconcile: typeof reconcileXgjDraft; apply: typeof applyXgjDraft };
   config: AppConfig;
   store: Store;
   auth: AuthService;
@@ -574,7 +574,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
 
   const server = createServer((request, response) => { void handleRequest(runtime, request, response); });
   const runtime: AppRuntime = {
-    xgjPreview: {binding:previewBinding,check:previewXgjDraft,apply:applyXgjDraft},
+    xgjPreview: {binding:previewBinding,check:previewXgjDraft,apply:applyXgjDraft,reconcile:reconcileXgjDraft},
     config, store, auth, invites, accounts, coupons, orders, orderDelivery, products, productPublisher, productKnowledgeBase, productAutomation, productAutomationTrigger, productAutomationWorker, paymentEventWorker, productSync, credentials, apiKeyCredentials, openaiSettings, modelProviderRuntime, dashboard, messages, autoReply, autoReplyRepair, autoReplyAgentSettings, autoReplyActivity, redisRealtime, verificationRecoveryBridge, imOwnerServer, workspace, piSkills, workspaceCommands, workspaceRuntime, qrLogin, xianyu, xianyuItemDetail, objectStorage, xianyuIm,
     server, verification, verificationRealtime, verificationBrowser, passwordLogin, passwordRelogin,
     async listen() {
@@ -1655,14 +1655,28 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     return mutation(runtime, ctx, authContext, undefined, async () => success(ctx, await (deleteMatch[2] === 'preview' ? previewDeleteListing : deleteMatch[2] === 'reconcile' ? reconcileDeleteListing : deleteListing)(runtime.store, runtime.xianyu,
       { adminId, productId: decodeURIComponent(deleteMatch[1]), body: ctx.body, requestId: ctx.requestId, traceId: ctx.traceId })));
   }
-  const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read|xgj-preview|xgj-apply))?$/);
+  const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read|xgj-preview|xgj-apply|xgj-reconcile))?$/);
   if (descriptionMatch && (ctx.method === 'GET' && !descriptionMatch[2] || ctx.method === 'POST')) {
     response.setHeader('Cache-Control','private, no-store');
     const adminId = authContext.admin.id;
     const p = await listingDescriptionProduct(runtime.store, adminId, decodeURIComponent(descriptionMatch[1]));
     const scope = {adminId, role:authContext.admin.role, accountId:p.accountId, itemId:p.externalProductRef};
-    if (ctx.method === 'GET') return success(ctx, { itemId: p.externalProductRef, draft: await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef) ?? null,
-      xgjPreviewEnabled: !p.listingDeleteState && Boolean(await runtime.xgjPreview.binding(scope)) });
+    if (ctx.method === 'GET') {
+      const binding=!p.listingDeleteState ? await runtime.xgjPreview.binding(scope) : undefined;
+      return success(ctx,{itemId:p.externalProductRef,draft:await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef) ?? null,
+        xgjPreviewEnabled:Boolean(binding),xgjReconcileEnabled:Boolean(binding && writeEnabled(binding,scope))});
+    }
+    if (descriptionMatch[2] === 'xgj-reconcile') return mutation(runtime,ctx,authContext,p.accountId,() =>
+      runtime.store.withListingDeleteLock(p.id,async()=>{
+        const current=await listingDescriptionProduct(runtime.store,adminId,p.id);
+        const binding=await runtime.xgjPreview.binding(scope);
+        if(!binding || !writeEnabled(binding,scope) || current.accountId!==scope.accountId ||
+          current.externalProductRef!==scope.itemId || current.listingDeleteState || ctx.body.itemId!==scope.itemId)
+          throw new ServiceError(409,'XGJ_VERIFY_INVALID','原商品绑定已变化，无法确认');
+        const live=await readListingDescription(runtime.store,runtime.xianyu,adminId,current);
+        if(!live.sellerVerified) throw new ServiceError(409,'XGJ_OWNER_UNVERIFIED','无法核实原商品卖家，未确认');
+        return success(ctx,await runtime.xgjPreview.reconcile(binding,scope,live.description,ctx.body.confirmOperation));
+      }));
     if (descriptionMatch[2] === 'xgj-apply') return mutation(runtime,ctx,authContext,p.accountId,() =>
       runtime.store.withListingDeleteLock(p.id,async()=>{
         const current=await listingDescriptionProduct(runtime.store,adminId,p.id);

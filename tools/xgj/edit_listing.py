@@ -125,7 +125,7 @@ def setup(db):
         WHERE state != 'seller_confirmed'""")
 
 
-def submit(db, ids, changes, app, secret, token, reader=read_api, writer=_post, clock=time.time, *, draft_base=None):
+def submit(db, ids, changes, app, secret, token, reader=read_api, writer=_post, clock=time.time, *, draft_base=None, web_scope=None):
     if not re.fullmatch(r"[0-9]{1,12}\.[0-9a-f]{64}", token):
         raise Guard("invalid preview ticket")
     stamp = int(token.split(".")[0])
@@ -142,6 +142,8 @@ def submit(db, ids, changes, app, secret, token, reader=read_api, writer=_post, 
         body = payload(plan)
         if not secrets.compare_digest(ticket(plan, stamp), token) or not 0 <= int(clock()) - stamp <= TTL:
             raise Guard("preview changed or expired: preview again")
+        if web_scope is not None:
+            plan["web_scope"] = web_scope
         db.execute("INSERT INTO ops VALUES(?,?,?,?,?)", (token, app, ids[1], json.dumps(plan), "unknown"))
     response = writer(EDIT, body, app, secret)
     if not isinstance(response, dict) or type(response.get("code")) is not int or response["code"] != 0:

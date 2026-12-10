@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixture } from './invite-registration/test-support.mjs';
-import { applyXgjDraft, bindListing, previewXgjDraft } from '../src/xgj-description-preview.ts';
+import { reconcileXgjDraft, applyXgjDraft, bindListing, previewXgjDraft } from '../src/xgj-description-preview.ts';
 
-test('bound description preview uses scoped, persisted draft; browser cannot redirect provider reads',async t=>{
-  const f=await fixture(); t.after(()=>f.close());
+for(const kind of ['memory','postgres']) test('bound description write and reconciliation ('+kind+')',{skip:kind==='postgres'&&!process.env.INVITE_TEST_DATABASE_URL},async t=>{
+  const f=await fixture(kind); t.after(()=>f.close());
   const a=await f.actor('owner@example.test'), other=await f.actor('user@example.test','user');
   const ac=await f.runtime.store.createAccount({adminId:a.id,sellerRef:'82',platform:'xianyu'});
   const itemId='9223372036854775807', productId='9223372036854775806';
@@ -62,6 +62,28 @@ test('bound description preview uses scoped, persisted draft; browser cannot red
   desc='original';assert.equal(writes,0);
   assert.deepEqual((await request('/xgj-apply',{...applyBody,text:'ignored'})).body.data,{state:'accepted_pending',itemId});
   assert.equal(writes,1);
+  // The HTTP handler reads the original listing afresh; it must never trust
+  // a requested liveDescription, unscoped token, or the currently edited draft.
+  const operation='a'.repeat(64);
+  let checks=0;
+  f.runtime.xgjPreview.reconcile=(binding,scope,live,confirm)=>reconcileXgjDraft(binding,scope,live,confirm,async (req,mode)=>{
+    assert.equal(mode,'reconcile');assert.equal(req.liveDescription,'separately observed');
+    assert.equal(req.adminId,a.id);assert.equal(req.accountId,ac.id);assert.equal(req.itemId,itemId);
+    checks++;
+    return {state:req.confirmOperation===operation?'seller_confirmed':'matched',operation,productId,itemId};
+  });
+  desc='separately observed';
+  const verifyBody={itemId,liveDescription:'forged',productId:'1',accountId:'other'};
+  assert.equal((await request('/xgj-reconcile',verifyBody,other)).status,404);
+  sellerId='9';assert.equal((await request('/xgj-reconcile',verifyBody)).status,409);sellerId='82';
+  assert.equal((await request('/xgj-reconcile',{...verifyBody,confirmOperation:null})).status,409);
+  assert.equal(checks,0);
+  const checked=await request('/xgj-reconcile',verifyBody);
+  assert.deepEqual(checked.body.data,{state:'matched',itemId,operation});
+  assert.deepEqual((await request('/xgj-reconcile',{...verifyBody,confirmOperation:operation})).body.data,
+    {state:'seller_confirmed',itemId});
+  assert.equal(checks,2);assert.equal(writes,1);
+  desc='original';
   f.runtime.xgjPreview.check=async ()=>{
     const edited=await request('',{itemId,base:desc,text:'later edit',revision:1});
     assert.equal(edited.status,200);

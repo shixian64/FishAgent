@@ -1,7 +1,7 @@
 import io
 import json
 import sqlite3
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import closing, redirect_stdout, redirect_stderr
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from edit_listing import main as edit_main, Guard, listing_draft, check_draft_base, desired_values, payload, setup, snapshot, submit, ticket, verify
 from read_mapping import main as read_main
-from web_apply import apply as web_apply
+from web_apply import apply as web_apply, reconcile
 from web_preview import preview as web_preview
 from xgj_transport import EDIT, SHOPS
 
@@ -68,7 +68,7 @@ class Listing(unittest.TestCase):
         export = {"format": "fishagent-listing-description-v1", "itemId": self.ids[2],
                   "base": self.listing["content"], "text": "new description"}
         request = dict(zip(("authorizeId", "productId", "itemId"), self.ids))
-        request.update({"appId": self.app, "secret": "fixture", "draft": export, "issueTicket": True})
+        request.update({"adminId":"admin", "accountId":"account", "appId": self.app, "secret": "fixture", "draft": export, "issueTicket": True})
         def fetch(*args):
             return snapshot(*args, self.reader, self.clock)
         def send(*args, **kw):
@@ -85,6 +85,44 @@ class Listing(unittest.TestCase):
             web_apply(request, self.db, send)
         self.writer.assert_called_once_with(EDIT, {"product_id": int(self.ids[1]),
             "publish_shop": [{"user_name": "shop1", "content": "new description"}]}, self.app, "fixture")
+
+    def test_reconcile_after_reopening_database_uses_durable_operation_not_latest_draft(self):
+        self.changes = {"content": "new description"}
+        token = ticket(self.preview(), self.now)
+        args = {"appId": self.app, "secret": "fixture", "adminId": "a", "accountId": "ac",
+                "authorizeId": self.ids[0], "productId": self.ids[1], "itemId": self.ids[2]}
+        def check(db, token, app, secret, confirmed):
+            return verify(db, token, app, secret, confirmed, self.reader, self.clock)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "operations.sqlite3"
+            with closing(sqlite3.connect(path)) as db:
+                setup(db)
+                # Simulate a lost response. Do not repeat the platform write.
+                self.writer.side_effect = TimeoutError()
+                with self.assertRaises(TimeoutError):
+                    submit(db,self.ids,self.changes,self.app,"fixture",token,self.reader,self.writer,self.clock,
+                           web_scope=["a","ac"])
+            with closing(sqlite3.connect(path)) as db:
+                def state(**kw):
+                    return reconcile({**args,"liveDescription":"new description",**kw}, db, check)
+                self.assertEqual(state(accountId="wrong")["state"], "operator_required")
+                self.assertEqual(state(itemId="999")["state"], "operator_required")
+                self.assertEqual(state()["state"], "pending")  # Only Goofish matches.
+                self.listing["content"] = "new description"
+                self.assertEqual(state(liveDescription="later draft")["state"], "pending")
+                result = state()
+                self.assertEqual(result["state"], "matched")
+                self.assertNotIn(token, str(result))
+                with self.assertRaises(Guard):
+                    state(confirmOperation="f" * 64)
+                self.assertEqual(db.execute("SELECT state FROM ops").fetchone(), ("unknown",))
+                self.listing["content"] = "changed between check and confirmation"
+                self.assertEqual(state(confirmOperation=result["operation"])["state"], "pending")
+                self.listing["content"] = "new description"
+                self.assertEqual(state(confirmOperation=result["operation"])["state"], "seller_confirmed")
+                self.assertEqual(db.execute("SELECT state FROM ops").fetchone(), ("seller_confirmed",))
+                self.assertEqual(state()["state"], "previously_confirmed")
+                self.writer.assert_called_once()
 
     def test_products_export_binds_item_and_exact_old_description(self):
         export = {"format": "fishagent-listing-description-v1", "itemId": self.ids[2],

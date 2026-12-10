@@ -18,6 +18,8 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
   const [remote,setRemote] = useState<Remote|null>(null);
   const [busy,setBusy] = useState(true);
   const [previewPermit,setPreviewPermit] = useState<{revision:number;value:string}|null>(null);
+  const [reconcileEnabled,setReconcileEnabled] = useState(false);
+  const [matchedOperation,setMatchedOperation] = useState<string|null>(null);
   const [xgjEnabled,setXgjEnabled] = useState(false);
   const [ready,setReady] = useState(false);
   const [notice,setNotice] = useState('');
@@ -36,7 +38,7 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
         const local = await api.load(product.id);
         if (!active) return;
         if (local.itemId !== itemId) throw Error('商品编号已变更，请关闭重开');
-        setReady(true); setSaved(local.draft); setXgjEnabled(local.xgjPreviewEnabled === true);
+        setReady(true); setSaved(local.draft); setXgjEnabled(local.xgjPreviewEnabled === true); setReconcileEnabled(local.xgjReconcileEnabled === true);
         if (local.draft) { setBase(local.draft.base); setText(local.draft.text); }
         const live = await api.read(product.id);
         if (!active) return;
@@ -50,9 +52,20 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
   },[api,product.id,itemId,retry]);
   async function action(fn:()=>Promise<void>) {
     if (busy) return;
-    setBusy(true); setError(''); setNotice(''); setPreviewPermit(null);
+    setBusy(true); setError(''); setNotice(''); setPreviewPermit(null); setMatchedOperation(null);
     try { await fn(); } catch(e) {setError(errorMessage(e));}
     finally {setBusy(false);}
+  }
+  async function reconcile(operation?:string) {
+    const result=await api.reconcileXgj!(product.id,itemId,operation);
+    if(result.itemId!==itemId) throw Error('原商品编号已变化，不能确认');
+    if(result.state==='matched' && result.operation) setMatchedOperation(result.operation);
+    setNotice(({no_pending:'没有找到此商品的写回记录。这不表示提交成功。',
+      previously_confirmed:'最近一次写回已有卖家确认记录；这不是对当前描述的新验证。',
+      operator_required:'这条记录不属于当前网页操作，请管理员使用原操作记录核对。',
+      pending:'仍待核对：原闲鱼商品或管家详情尚不能证明本次文案已生效，请勿重发。',
+      matched:'管家详情和原闲鱼链接均与上次提交的描述一致。请打开原商品核实后确认。',
+      seller_confirmed:'已记录卖家确认，本次写回核对结束。'})[result.state]);
   }
   async function handoff(mode:'copy'|'file') {
     if (!saved || dirty) return;
@@ -102,9 +115,15 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
           void action(async()=>{
             const result=await api.applyXgj!(product.id,itemId,saved.revision,previewPermit.value);
             if(result.state!=='accepted_pending' || result.itemId!==itemId) throw Error('回执不明，请核对原商品，不要重复提交');
-            setNotice('管家已受理，闲鱼尚待核对。请稍后点「重新读取并核对」，不要重复提交。');
+            setNotice('管家已受理，闲鱼尚待核对。请稍后点「核对上次管家写回」，不要重复提交。');
           });
       }}>确认写回原商品描述</button>}
+    {reconcileEnabled && api.reconcileXgj && <button className="btn ghost" disabled={busy}
+      onClick={()=>void action(()=>reconcile())}>核对上次管家写回</button>}
+    {matchedOperation && <button className="btn ghost" disabled={busy} onClick={()=>{
+      if(window.confirm('你已在闲鱼原商品 '+itemId+' 上亲自核实描述？确认后将结束这次写回记录。'))
+        void action(()=>reconcile(matchedOperation));
+    }}>我已在原链接确认生效</button>}
     <a href={'https://www.goofish.com/item?id='+encodeURIComponent(itemId)} target="_blank" rel="noreferrer">打开闲鱼原商品 ↗</a>
     <button className="btn ghost" disabled={busy} onClick={()=>{
       if(!ready){setBusy(true);setError('');setRetry(i=>i+1);return;}

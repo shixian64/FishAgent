@@ -27,10 +27,10 @@ export async function previewBinding(scope:Scope) {
   } catch { /* absent or invalid: feature stays disabled */ }
 }
 
-function run(request:object, write=false): Promise<unknown> {
+function run(request:object, write:boolean|'reconcile'=false): Promise<unknown> {
   return new Promise((resolve,reject)=>{
     // Fixed executable/script; no shell, custom proxy, inherited secrets or temp files.
-    const child=execFile('/usr/bin/python3',['-I','-B',write ? '/app/xgj/web_apply.py' : '/app/xgj/web_preview.py'],{
+    const child=execFile('/usr/bin/python3',['-I','-B',write ? '/app/xgj/web_apply.py' : '/app/xgj/web_preview.py',...(write==='reconcile' ? ['--reconcile'] : [])],{
       env:{LANG:'C.UTF-8',HOME:'/var/lib/fishagent'},timeout:write ? 45000 : 25000,killSignal:'SIGKILL',maxBuffer:8192,encoding:'utf8'
     },(err,stdout)=>{
       if (err) return reject(unavailable());
@@ -72,9 +72,29 @@ export async function applyXgjDraft(binding:Binding,scope:Scope,draft:Descriptio
   const productId=binding.products[scope.itemId];
   try {
     const result=await invoke({appId:binding.appId,secret:binding.secret,authorizeId:binding.authorizeId,productId,
-      itemId:scope.itemId,ticket:token,draft:{format:'fishagent-listing-description-v1',itemId:scope.itemId,base:draft.base,text:draft.text}},true);
+      itemId:scope.itemId,adminId:scope.adminId,accountId:scope.accountId,ticket:token,draft:{format:'fishagent-listing-description-v1',itemId:scope.itemId,base:draft.base,text:draft.text}},true);
     if(obj(result) && result.state==='accepted_pending' && result.itemId===scope.itemId && result.productId===productId)
       return {state:'accepted_pending' as const,itemId:scope.itemId};
   } catch { /* process or network failures are not evidence of rejection */ }
   throw new ServiceError(409,'XGJ_RESULT_UNCONFIRMED','未确认管家受理，请核对原商品和操作记录，不要重复提交');
+}
+
+type ReconcileState='no_pending'|'previously_confirmed'|'operator_required'|'pending'|'matched'|'seller_confirmed';
+export async function reconcileXgjDraft(binding:Binding,scope:Scope,liveDescription:string,confirmOperation:unknown,invoke=run) {
+  if (!bindListing(binding,scope) || !writeEnabled(binding,scope) || (confirmOperation!==undefined &&
+      (typeof confirmOperation!=='string' || !/^[0-9a-f]{64}$/.test(confirmOperation))))
+    throw new ServiceError(409,'XGJ_VERIFY_INVALID','操作或商品绑定无效，不能确认');
+  const productId=binding.products[scope.itemId];
+  try {
+    const result=await invoke({adminId:scope.adminId,accountId:scope.accountId,itemId:scope.itemId,productId,
+      authorizeId:binding.authorizeId,appId:binding.appId,secret:binding.secret,liveDescription,confirmOperation},'reconcile');
+    if(obj(result) && result.itemId===scope.itemId && result.productId===productId &&
+      ['no_pending','previously_confirmed','operator_required','pending','matched','seller_confirmed'].includes(String(result.state)) &&
+      (result.state!=='seller_confirmed' || confirmOperation!==undefined) &&
+      (result.state!=='matched' || (typeof result.operation==='string' && /^[0-9a-f]{64}$/.test(result.operation)))) {
+      return {state:result.state as ReconcileState,itemId:scope.itemId,
+        ...(result.state==='matched' ? {operation:result.operation as string} : {})};
+    }
+  } catch { /* never leak the original text or signed request */ }
+  throw new ServiceError(503,'XGJ_VERIFY_FAILED','无法取得核对结果，请稍后重新核对，不要重新提交修改');
 }
