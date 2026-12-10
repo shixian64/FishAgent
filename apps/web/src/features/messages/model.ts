@@ -13,10 +13,19 @@ export function mergeTimelineMessages(existing: MessageVM[], incoming: MessageVM
   return [...byId.values()].sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.messageId.localeCompare(right.messageId));
 }
 
+export function conversationProductLabel(conversation?: Pick<ConversationVM, 'itemRef' | 'itemTitle'>): string {
+  return conversation?.itemTitle?.trim() || (conversation?.itemRef?.trim() ? `商品 ID：${conversation.itemRef.trim()}` : '未关联商品');
+}
+
 export function mergeConversation(existing: ConversationVM[], incoming: ConversationVM): ConversationVM[] {
   const byId = new Map(existing.map((conversation) => [conversation.conversationId, conversation]));
   const previous = byId.get(incoming.conversationId);
-  if (!previous || !isStaleConversation(incoming, previous)) byId.set(incoming.conversationId, incoming);
+  if (!previous || !isStaleConversation(incoming, previous)) {
+    // Realtime events can lack the catalog title resolved by the conversation list.
+    const sameProduct = previous && previous.accountId === incoming.accountId && incoming.itemRef && previous.itemRef === incoming.itemRef;
+    byId.set(incoming.conversationId, sameProduct && !incoming.itemTitle?.trim() && previous.itemTitle
+      ? { ...incoming, itemTitle: previous.itemTitle } : incoming);
+  }
   return [...byId.values()].sort((left, right) => conversationSortKey(right).localeCompare(conversationSortKey(left)) || left.conversationId.localeCompare(right.conversationId));
 }
 

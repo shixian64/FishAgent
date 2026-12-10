@@ -3,13 +3,24 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ProductPublishComposer } from './components/ProductPublishComposer';
 import { ProductPublishForm } from './components/ProductPublishForm';
-import { inferProductCategory, inferProductSpecs, serializeAttachments, shouldPreviewOfficialSpecifications } from './product-publish';
+import { inferProductCategory, inferProductSpecs, resolvePreviewOverrides, serializeAttachments, shouldPreviewOfficialSpecifications } from './product-publish';
 import { toDraftInput, validateProductForm } from './validation';
 
 describe('product publish form contract', () => {
   it('infers the category from title and description without a manual selector', () => {
     expect(inferProductCategory('降噪蓝牙耳机 Pro', '通勤使用')).toMatchObject({ code: 'digital.audio', label: '数码 › 耳机 / 音箱' });
     expect(inferProductCategory('桌面收纳盒', '奶油白')).toMatchObject({ code: 'home.storage', label: '家居 › 收纳' });
+  });
+
+  it('keeps a manual choice only while the latest preview still offers it', () => {
+    const fresh = {text:'新款',valueId:'1'}, other = {text:'旧款',valueId:'2'};
+    const property = {propertyId:'style',propertyName:'款式',selected:fresh,options:[fresh,other]};
+    const choice = {...other,propertyId:'style',propertyName:'旧属性名'};
+    expect(resolvePreviewOverrides([property],[choice])).toEqual([{...choice,propertyName:'款式'}]);
+    expect(resolvePreviewOverrides([property])).toEqual([]);
+    const replacement = {...property,options:[fresh]};
+    expect(resolvePreviewOverrides([replacement],[choice])).toEqual([]);
+    expect(resolvePreviewOverrides([replacement],[choice],true)).toEqual([{...fresh,propertyId:'style',propertyName:'款式'}]);
   });
 
   it('serializes publish metadata while keeping preview URLs out of the API payload', () => {

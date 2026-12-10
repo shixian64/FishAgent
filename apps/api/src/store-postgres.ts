@@ -26,6 +26,12 @@ import { DEFAULT_AUTO_REPLY_AGENT_CONFIG, millisecondsToSeconds } from './auto-r
 import type { PaymentEventJob } from './domain.js';
 
 type Row = Record<string, unknown>;
+// SQL parameters protect the query itself, but LIKE also interprets %, _ and
+// its escape character. A seller's search term is a literal substring.
+function productContainsPattern(value: string): string {
+  return '%' + value.replace(/[\\%_]/g, char => '\\' + char) + '%';
+}
+
 const PRODUCT_COUPON_BATCHES_SELECT = `(select coalesce(json_agg(json_build_object('id', cb.sequence_id, 'label', cb.label) order by binding.priority desc, binding.created_at, cb.sequence_id), '[]'::json) from coupons.coupon_bindings binding join coupons.coupon_batches cb on cb.id=binding.coupon_batch_id where binding.product_id=p.id and binding.status='active' and cb.status <> 'voided') as coupon_batches`;
 const AUTO_REPLY_PRODUCT_SELECT = `p.id,p.external_product_ref,p.title,
         coalesce(nullif(btrim(p.description), ''), nullif(btrim(p.attributes_json #>> '{xianyu,detail,summary,description}'), '')) as description,
@@ -94,6 +100,12 @@ function readDurationSeconds(config: Record<string, unknown>, secondsKey: string
   return fallback;
 }
 
+// Keep chat display enrichment read-only. Product IDs from IM are external and scoped by seller.
+const conversationDisplayColumns = `c.*, coalesce(nullif(btrim(c.item_title), ''), (
+  select p.title from products.products p
+  where p.account_id = c.account_id and p.external_product_ref = c.item_ref
+)) as display_item_title`;
+
 export class PostgresStore implements Store {
   async getDescriptionDraft(adminId: string, productId: string, itemId: string): Promise<DescriptionDraft | undefined> {
     const {rows} = await this.pool.query<DescriptionDraft>(`select d.base_text as base,d.draft_text as text,d.revision
@@ -117,6 +129,7 @@ export class PostgresStore implements Store {
   private toInvite(row: Row): import('./domain.js').InviteRecord { const usedAt=iso(row.used_at); const disabledAt=iso(row.disabled_at); const deletedAt=iso(row.deleted_at); const expiresAt=dateIso(row.expires_at); const status=deletedAt?'deleted':usedAt?'used':disabledAt||row.revoked_at?'disabled':Date.parse(expiresAt)<=Date.now()?'expired':'active'; return { id:String(row.id), codeHash:row.code_hash?String(row.code_hash):undefined, codeCiphertext:row.code_ciphertext?String(row.code_ciphertext):undefined, codePrefix:String(row.code_prefix), createdBy:String(row.created_by), requestKey:String(row.request_key), expiresAt, usedAt, usedBy:row.used_by?String(row.used_by):undefined, usedByEmail:row.used_by_email?String(row.used_by_email):undefined, usedByDisplayName:row.used_by_display_name?String(row.used_by_display_name):undefined, disabledAt, deletedAt, revokedAt:iso(row.revoked_at), createdAt:dateIso(row.created_at), status, accessStatus:inviteAccessStatus({disabledAt,revokedAt:iso(row.revoked_at),deletedAt,expiresAt}) }; }
   private readonly accountLifecyclePool: Pool;
   private readonly outboundLockPool: Pool;
+  private readonly listingDeletePool: Pool;
   private readonly deliveryPlanPool: Pool;
   constructor(databaseUrl: string) {
     this.pool = new Pool({ connectionString: databaseUrl });
@@ -125,6 +138,8 @@ export class PostgresStore implements Store {
     this.accountLifecyclePool = new Pool({ connectionString: databaseUrl, max: 10 });
     this.accountLifecyclePool.on('error', () => undefined);
     this.outboundLockPool = new Pool({ connectionString: databaseUrl, max: 10 });
+    this.listingDeletePool = new Pool({ connectionString: databaseUrl, max: 3, connectionTimeoutMillis: 5000 });
+    this.listingDeletePool.on('error', () => undefined);
     this.deliveryPlanPool = new Pool({ connectionString: databaseUrl, max: 2 });
     // A database restart emits errors on idle clients. Keep the process alive
     // so subsequent pool queries can reconnect and the runtime can recover.
@@ -504,6 +519,14 @@ export class PostgresStore implements Store {
         select 1 from products.products p where p.account_id = scope.account_id and not p.auto_reply_enabled
           and (p.id::text = $3 or p.external_product_ref = $3
             or (p.attributes_json #> '{xianyu,externalProductRefs}') @> jsonb_build_array($3::text))
+      ) and not exists (
+        -- If the remote ID is not known yet, don't accidentally reply for the
+        -- replacement. Keep previously identified unrelated listings unaffected.
+        select 1 from products.products src where src.account_id=scope.account_id
+        and src.republish_attempt->>'state'='pending' and src.republish_attempt->>'autoReplyEnabled'='false'
+        and not exists (select 1 from products.products seen where seen.account_id=src.account_id
+          and seen.created_at < (src.republish_attempt->>'startedAt')::timestamptz
+          and (seen.id::text=$3 or seen.external_product_ref=$3 or (seen.attributes_json #> '{xianyu,externalProductRefs}') @> jsonb_build_array($3::text)))
       ) as enabled from auth.account_scopes scope join accounts.accounts a on a.id = scope.account_id
       where scope.admin_id = $1 and scope.account_id = $2 and scope.status = 'active'
         and (scope.expires_at is null or scope.expires_at > now()) and a.status <> 'disabled' limit 1`,
@@ -521,19 +544,21 @@ export class PostgresStore implements Store {
     if (query.keyword) {
       const rawKeyword = query.keyword.trim().toLowerCase();
       const normalizedKeyword = normalizeProductCatalogSearchText(query.keyword);
-      params.push(`%${rawKeyword}%`);
-      const rawIndex = params.length;
-      params.push(`%${normalizedKeyword}%`);
-      const normalizedIndex = params.length;
-      const normalizedSql = `(regexp_replace(lower(coalesce(p.title,'')), '[[:space:][:punct:]，。、“”‘’！？：；（）【】《》·、]+', '', 'g') like $${normalizedIndex} or regexp_replace(lower(coalesce(p.external_product_ref,'')), '[[:space:][:punct:]，。、“”‘’！？：；（）【】《》·、]+', '', 'g') like $${normalizedIndex} or regexp_replace(lower(coalesce(p.description,'')), '[[:space:][:punct:]，。、“”‘’！？：；（）【】《》·、]+', '', 'g') like $${normalizedIndex})`;
-      conditions.push(`(lower(p.title) like $${rawIndex} or lower(coalesce(p.external_product_ref,'')) like $${rawIndex} or lower(coalesce(p.description,'')) like $${rawIndex} or ${normalizedSql})`);
+      const fields = ["p.title", "coalesce(p.external_product_ref,'')", "coalesce(p.description,'')"];
+      const rawIndex = params.push(productContainsPattern(rawKeyword));
+      const matches = fields.map(field => `lower(${field}) like $${rawIndex}`);
+      if (normalizedKeyword) {
+        const index = params.push(productContainsPattern(normalizedKeyword));
+        matches.push(...fields.map(field => `regexp_replace(lower(${field}), '[[:space:][:punct:]，。、“”‘’！？：；（）【】《》·、]+', '', 'g') like $${index}`));
+      }
+      conditions.push(`(${matches.join(' or ')})`);
     }
     const where = conditions.join(' AND ');
     const count = await this.pool.query(`select count(*)::int as count from products.products p where ${where}`, params);
     const total = Number(count.rows[0]?.count ?? 0);
     const sortBy = query.sortBy ?? 'xianyuOrder';
     const sortColumn = sortBy === 'title' ? 'p.title' : sortBy === 'priceMinor' ? 'p.price_minor' : sortBy === 'createdAt' ? 'p.created_at' : sortBy === 'xianyuOrder' ? 'p.xianyu_list_rank' : 'p.xianyu_updated_at';
-    const sortOrder = query.sortOrder === 'desc' ? 'DESC' : sortBy === 'xianyuOrder' ? 'ASC' : 'DESC';
+    const sortOrder = (query.sortOrder ?? (sortBy === 'xianyuOrder' ? 'asc' : 'desc')) === 'asc' ? 'ASC' : 'DESC';
     const sortNulls = sortBy === 'updatedAt' || sortBy === 'xianyuOrder' || !query.sortBy ? ' NULLS LAST' : '';
     const limitIndex = params.length + 1;
     const offsetIndex = params.length + 2;
@@ -580,7 +605,7 @@ export class PostgresStore implements Store {
       const termConditions: string[] = [];
       const scoreParts: string[] = [];
       for (const term of terms) {
-        params.push(`%${term}%`);
+        params.push(productContainsPattern(term));
         const placeholder = `$${params.length}`;
         termConditions.push(fieldSql(placeholder));
         scoreParts.push(`case when ${fieldSql(placeholder)} then 1 else 0 end`);
@@ -1219,6 +1244,42 @@ export class PostgresStore implements Store {
     );
     return result.rowCount ?? 0;
   }
+  async claimRepublish(key: import('./domain.js').RepublishKey, expectedVersion: number, attempt: import('./domain.js').RepublishAttempt) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return false;
+    const result=await this.pool.query(`update products.products set republish_attempt=jsonb_set($4::jsonb,'{startedAt}',to_jsonb(clock_timestamp())),config_version=config_version+1
+      where id=$1 and account_id=$2 and config_version=$3 and republish_attempt is null`,[key.sourceId,key.accountId,expectedVersion,JSON.stringify(attempt)]);
+    return result.rowCount===1;
+  }
+  async releaseRepublish(key: import('./domain.js').RepublishKey, token:string) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return false;
+    const result=await this.pool.query(`update products.products set republish_attempt=null,config_version=config_version+1
+      where id=$1 and account_id=$2 and republish_attempt->>'token'=$3 and republish_attempt->>'state'='pending'`,[key.sourceId,key.accountId,token]);
+    return result.rowCount===1;
+  }
+  async finishRepublish(key: import('./domain.js').RepublishKey, token:string, itemId:string, attributes:Record<string,unknown>) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return;
+    const db=await this.pool.connect();
+    try {
+      await db.query('begin');
+      const {rows:[source]}=await db.query(`select external_product_ref,republish_attempt from products.products where id=$1 and account_id=$2
+        and republish_attempt->>'token'=$3 for update`,[key.sourceId,key.accountId,token]);
+      const op=source?.republish_attempt as import('./domain.js').RepublishAttempt | undefined;
+      if (!op || source.external_product_ref===itemId || (op.state==='completed' && op.itemId!==itemId)) { await db.query('rollback'); return; }
+      if (op.state==='completed') {
+        const {rows:[old]}=await db.query('select * from products.products where account_id=$1 and external_product_ref=$2',[key.accountId,itemId]);
+        await db.query('commit'); return old ? this.toProduct(old) : undefined;
+      }
+      const {rows:[p]}=await db.query(`insert into products.products as p (id,account_id,external_product_ref,title,description,category_code,price_minor,attributes_json,status,source,auto_reply_enabled)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,'published','local',$9)
+        on conflict(account_id,external_product_ref) where external_product_ref is not null do update
+        set auto_reply_enabled=excluded.auto_reply_enabled,config_version=p.config_version+1,updated_at=now()
+        where p.status='published' and p.listing_delete_state is null and p.created_at >= $10::timestamptz returning *`,
+        [createId(),key.accountId,itemId,op.title,op.description,op.categoryCode ?? null,op.priceMinor,JSON.stringify(attributes),op.autoReplyEnabled,op.startedAt]);
+      if (!p) { await db.query('rollback'); return; }
+      await db.query('update products.products set republish_attempt=$2::jsonb,config_version=config_version+1 where id=$1',[key.sourceId,JSON.stringify({...op,state:'completed',itemId})]);
+      await db.query('commit');return this.toProduct(p);
+    } catch(e){await db.query('rollback');throw e;} finally{db.release();}
+  }
   async createProduct(input: { adminId: string; accountId: string; externalProductRef?: string; title: string; description?: string; categoryCode?: string; attributes?: Record<string, unknown>; defaultReplyTemplate?: string; knowledgeBase?: string; priceMinor?: number; status?: ProductStatus }): Promise<ProductRecord> {
     if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
     const id = createId();
@@ -1227,6 +1288,38 @@ export class PostgresStore implements Store {
     if (!product) throw new Error('PRODUCT_CREATE_READBACK_FAILED');
     return product;
   }
+  async withListingDeleteLock<T>(productId: string, work: () => Promise<T>): Promise<T> {
+    // A dedicated connection avoids starving callbacks that use the ordinary pool.
+    const client = await this.listingDeletePool.connect();
+    let committed = false;
+    try {
+      await client.query('begin');
+      await client.query("set local lock_timeout='10s'");
+      await client.query('select pg_advisory_xact_lock(hashtextextended($1,0))', ['listing-delete:' + productId]);
+      const result = await work();
+      await client.query('commit');
+      committed = true;
+      return result;
+    } finally {
+      if (!committed) await client.query('rollback').catch(() => undefined);
+      client.release(!committed);
+    }
+  }
+
+  async transitionListingDelete(input: import('./domain.js').ListingDeleteTransition): Promise<boolean> {
+    const { adminId, accountId, productId, itemId, change } = input;
+    const claim = change.to === 'pending';
+    const result = await this.pool.query(`update products.products p set
+      listing_delete_state=$5, ${claim ? 'description=coalesce($7,description),' : ''} config_version=config_version+1, updated_at=now(),
+      status=case when $5='deleted' then 'archived' else status end
+      where p.id=$1 and account_id=$2 and external_product_ref=$3 and status='published'
+      and exists(select 1 from auth.account_scopes s where s.account_id=p.account_id and s.admin_id=$4
+        and s.status='active' and (s.expires_at is null or s.expires_at>now()))
+      and ${claim ? 'listing_delete_state is null and config_version=$6' : "listing_delete_state='pending'"}`,
+      [productId, accountId, itemId, adminId, change.to === 'rejected' ? null : change.to, ...(change.to === 'pending' ? [change.version, change.description ?? null] : [])]);
+    return result.rowCount === 1;
+  }
+
   async updateProduct(input: { adminId: string; productId: string; expectedConfigVersion: number; patch: ProductPatch }): Promise<ProductRecord | undefined> {
     const current = await this.pool.query('select account_id from products.products where id=$1', [input.productId]);
     if (!current.rows[0]) return undefined;
@@ -1239,6 +1332,10 @@ export class PostgresStore implements Store {
     if (input.patch.title !== undefined) add('title', input.patch.title);
     if (input.patch.description !== undefined) add('description', input.patch.description);
     if (input.patch.categoryCode !== undefined) add('category_code', input.patch.categoryCode);
+    if (input.patch.publishMeta !== undefined) {
+      values.push(JSON.stringify(input.patch.publishMeta));
+      fields.push(`attributes_json=jsonb_set(attributes_json, '{publish}', $${values.length}::jsonb)`);
+    }
     if (input.patch.attributes !== undefined) { values.push(JSON.stringify(input.patch.attributes)); fields.push(`attributes_json=$${values.length}::jsonb`); }
     if (input.patch.defaultReplyTemplate !== undefined) add('default_reply_template', input.patch.defaultReplyTemplate);
     if (input.patch.knowledgeBase !== undefined) add('knowledge_base', input.patch.knowledgeBase);
@@ -1304,7 +1401,7 @@ export class PostgresStore implements Store {
   private async upsertListing(client: PoolClient, accountId: string, item: XianyuProductItem, syncedAt: string): Promise<ProductUpsertResult> {
     const knownRefs = [...new Set([item.externalProductRef, ...(item.externalProductRefs ?? [])].map(value => String(value ?? '').trim()).filter(Boolean))];
     const find = () => client.query(`select * from products.products
-      where account_id=$1 and (external_product_ref = any($2::text[]) or (attributes_json #> '{xianyu,externalProductRefs}') ?| $2::text[])
+      where account_id=$1 and ((external_product_ref = any($2::text[]) and (listing_delete_state is null or external_product_ref=$3)) or (listing_delete_state is null and (attributes_json #> '{xianyu,externalProductRefs}') ?| $2::text[]))
       order by (external_product_ref=$3) desc nulls last,(external_product_ref = any($2::text[])) desc nulls last,updated_at desc,id
       limit 1 for update`, [accountId, knownRefs, item.externalProductRef]);
     let row = (await find()).rows[0];
@@ -1319,6 +1416,7 @@ export class PostgresStore implements Store {
       if (!row) throw new Error('PRODUCT_SYNC_CONCURRENT_CHANGE');
     }
     const existing = this.toProduct(row);
+    if (existing.listingDeleteState) return { action: 'unchanged', product: existing };
     if (existing.source === 'local' && existing.status === 'draft') return { action: 'skipped_local_draft', product: existing };
     const listing = projectListing(item, existing);
     const changed = listingChanged(existing, listing);
@@ -1685,7 +1783,7 @@ export class PostgresStore implements Store {
     }
     const limit = Math.min(100, Math.max(1, query.limit ?? 50));
     const limitIndex = params.length + 1;
-    const result = await this.pool.query(`select c.* from messages.conversations c where ${conditions.join(' and ')} order by date_trunc('milliseconds', coalesce(c.last_message_at, c.updated_at)) desc, c.id desc limit $${limitIndex}`, [...params, limit + 1]);
+    const result = await this.pool.query(`select ${conversationDisplayColumns} from messages.conversations c where ${conditions.join(' and ')} order by date_trunc('milliseconds', coalesce(c.last_message_at, c.updated_at)) desc, c.id desc limit $${limitIndex}`, [...params, limit + 1]);
     const hasMore = result.rows.length > limit;
     const items = result.rows.slice(0, limit).map((row) => this.toConversation(row));
     const last = items[items.length - 1];
@@ -1702,12 +1800,12 @@ export class PostgresStore implements Store {
   }
 
   async getConversation(adminId: string, conversationId: string): Promise<ConversationRecord | undefined> {
-    const result = await this.pool.query("select c.* from messages.conversations c where c.id=$1 and exists (select 1 from auth.account_scopes scope where scope.account_id=c.account_id and scope.admin_id=$2 and scope.status='active' and (scope.expires_at is null or scope.expires_at>now()))", [conversationId, adminId]);
+    const result = await this.pool.query(`select ${conversationDisplayColumns} from messages.conversations c where c.id=$1 and exists (select 1 from auth.account_scopes scope where scope.account_id=c.account_id and scope.admin_id=$2 and scope.status='active' and (scope.expires_at is null or scope.expires_at>now()))`, [conversationId, adminId]);
     return result.rows[0] ? this.toConversation(result.rows[0]) : undefined;
   }
 
   async markConversationRead(adminId: string, conversationId: string): Promise<ConversationRecord | undefined> {
-    const result = await this.pool.query("update messages.conversations c set unread_count=0, version=c.version+1 where c.id=$1 and exists (select 1 from auth.account_scopes scope where scope.account_id=c.account_id and scope.admin_id=$2 and scope.status='active' and (scope.expires_at is null or scope.expires_at>now())) returning c.*", [conversationId, adminId]);
+    const result = await this.pool.query(`update messages.conversations c set unread_count=0, version=c.version+1 where c.id=$1 and exists (select 1 from auth.account_scopes scope where scope.account_id=c.account_id and scope.admin_id=$2 and scope.status='active' and (scope.expires_at is null or scope.expires_at>now())) returning ${conversationDisplayColumns}`, [conversationId, adminId]);
     return result.rows[0] ? this.toConversation(result.rows[0]) : undefined;
   }
 
@@ -2745,7 +2843,7 @@ export class PostgresStore implements Store {
     const result = await this.pool.query("update execution.outbox_jobs set status='pending',available_at=coalesce($3::timestamptz,now()),locked_at=null,lease_expires_at=null,lease_owner=null,updated_at=now() where scope=$1 and id=$2 and status in ('retryable','dead_lettered') returning *", [input.scope, input.id, input.availableAt ?? null]);
     return result.rows[0] ? this.toAutoReplyOutbox(result.rows[0]) : undefined;
   }
-  async close(): Promise<void> { await Promise.all([this.pool.end(), this.outboundLockPool.end(), this.deliveryPlanPool.end(), this.accountLifecyclePool.end()]); }
+  async close(): Promise<void> { await Promise.all([this.pool.end(), this.outboundLockPool.end(), this.deliveryPlanPool.end(), this.listingDeletePool.end(), this.accountLifecyclePool.end()]); }
 
   private async expireCouponReservations(client: PoolClient): Promise<number> {
     const result = await client.query(`with expired as (
@@ -2831,7 +2929,7 @@ export class PostgresStore implements Store {
     };
   }
 
-  private toConversation(row: Row): ConversationRecord { return { id: String(row.id), accountId: String(row.account_id), externalConversationRef: row.external_conversation_ref ? String(row.external_conversation_ref) : undefined, buyerRef: String(row.buyer_ref), buyerDisplayName: row.buyer_display_name ? String(row.buyer_display_name) : undefined, buyerAvatarUrl: row.buyer_avatar_url ? String(row.buyer_avatar_url) : undefined, itemRef: row.item_ref ? String(row.item_ref) : undefined, itemTitle: row.item_title ? String(row.item_title) : undefined, itemImageUrl: row.item_image_url ? String(row.item_image_url) : undefined, unreadCount: Number(row.unread_count ?? 0), lastMessagePreview: row.last_message_preview ? String(row.last_message_preview) : undefined, lastMessageAt: iso(row.last_message_at), handlingMode: row.handling_mode as ConversationRecord['handlingMode'], version: Number(row.version ?? 1), createdAt: dateIso(row.created_at), updatedAt: dateIso(row.updated_at) }; }
+  private toConversation(row: Row): ConversationRecord { return { id: String(row.id), accountId: String(row.account_id), externalConversationRef: row.external_conversation_ref ? String(row.external_conversation_ref) : undefined, buyerRef: String(row.buyer_ref), buyerDisplayName: row.buyer_display_name ? String(row.buyer_display_name) : undefined, buyerAvatarUrl: row.buyer_avatar_url ? String(row.buyer_avatar_url) : undefined, itemRef: row.item_ref ? String(row.item_ref) : undefined, itemTitle: String(row.display_item_title ?? row.item_title ?? '').trim() || undefined, itemImageUrl: row.item_image_url ? String(row.item_image_url) : undefined, unreadCount: Number(row.unread_count ?? 0), lastMessagePreview: row.last_message_preview ? String(row.last_message_preview) : undefined, lastMessageAt: iso(row.last_message_at), handlingMode: row.handling_mode as ConversationRecord['handlingMode'], version: Number(row.version ?? 1), createdAt: dateIso(row.created_at), updatedAt: dateIso(row.updated_at) }; }
   private toMessage(row: Row): MessageRecord { const riskFlags = Array.isArray(row.risk_flags) ? row.risk_flags.map(String) : []; return { id: String(row.id), conversationId: String(row.conversation_id), accountId: String(row.account_id), direction: row.direction as MessageRecord['direction'], senderRole: row.sender_role as MessageRecord['senderRole'], bodyType: row.body_type as MessageRecord['bodyType'], bodyText: row.body_text ? String(row.body_text) : undefined, bodyRef: row.body_ref ? String(row.body_ref) : undefined, redactionState: row.redaction_state as MessageRecord['redactionState'], status: row.status as MessageRecord['status'], readStatus: Number(row.read_status ?? 0) === 2 ? 2 : 0, readAt: iso(row.read_at), externalMessageRef: row.external_message_ref ? String(row.external_message_ref) : undefined, source: row.source as MessageRecord['source'], orderRef: row.order_ref ? String(row.order_ref) : undefined, productRef: row.product_ref ? String(row.product_ref) : undefined, riskFlags, handlingMode: row.handling_mode as MessageRecord['handlingMode'], createdAt: new Date(String(row.created_at)).toISOString() }; }
   private toAutoReplyRun(row: Row): AutoReplyRunRecord {
     const riskFlags = Array.isArray(row.risk_flags) ? row.risk_flags.map(String) : [];
@@ -2855,7 +2953,7 @@ export class PostgresStore implements Store {
   }
   private toProduct(row: Row): ProductRecord {
     const attributes = row.attributes_json && typeof row.attributes_json === 'object' && !Array.isArray(row.attributes_json) ? row.attributes_json as Record<string, unknown> : {};
-    return { id: String(row.id), accountId: String(row.account_id), externalProductRef: row.external_product_ref ? String(row.external_product_ref) : undefined, title: String(row.title), description: row.description ? String(row.description) : undefined, categoryCode: row.category_code ? String(row.category_code) : undefined, attributes: { ...attributes }, autoReplyEnabled: row.auto_reply_enabled === true, defaultReplyTemplate: row.default_reply_template ? String(row.default_reply_template) : undefined, knowledgeBase: row.knowledge_base ? String(row.knowledge_base) : undefined, configVersion: Number(row.config_version ?? 1), priceMinor: row.price_minor === null || row.price_minor === undefined ? undefined : Number(row.price_minor), status: row.status as ProductRecord['status'], source: (row.source ?? 'local') as ProductRecord['source'], lastSyncedAt: iso(row.last_synced_at), xianyuUpdatedAt: iso(row.xianyu_updated_at), xianyuListRank: row.xianyu_list_rank === null || row.xianyu_list_rank === undefined ? undefined : Number(row.xianyu_list_rank), sourcePayloadDigest: row.source_payload_digest ? String(row.source_payload_digest) : undefined, createdAt: new Date(String(row.created_at)).toISOString(), updatedAt: new Date(String(row.updated_at)).toISOString(), skuCount: Number(row.sku_count ?? 0), assetCount: Number(row.asset_count ?? 0), couponBatches: this.toProductCouponBatches(row.coupon_batches) };
+    return { republishAttempt: (row.republish_attempt || undefined) as ProductRecord['republishAttempt'], id: String(row.id), accountId: String(row.account_id), externalProductRef: row.external_product_ref ? String(row.external_product_ref) : undefined, title: String(row.title), description: row.description ? String(row.description) : undefined, categoryCode: row.category_code ? String(row.category_code) : undefined, attributes: { ...attributes }, listingDeleteState: row.listing_delete_state === 'pending' || row.listing_delete_state === 'deleted' ? row.listing_delete_state : undefined, autoReplyEnabled: row.auto_reply_enabled === true, defaultReplyTemplate: row.default_reply_template ? String(row.default_reply_template) : undefined, knowledgeBase: row.knowledge_base ? String(row.knowledge_base) : undefined, configVersion: Number(row.config_version ?? 1), priceMinor: row.price_minor === null || row.price_minor === undefined ? undefined : Number(row.price_minor), status: row.status as ProductRecord['status'], source: (row.source ?? 'local') as ProductRecord['source'], lastSyncedAt: iso(row.last_synced_at), xianyuUpdatedAt: iso(row.xianyu_updated_at), xianyuListRank: row.xianyu_list_rank === null || row.xianyu_list_rank === undefined ? undefined : Number(row.xianyu_list_rank), sourcePayloadDigest: row.source_payload_digest ? String(row.source_payload_digest) : undefined, createdAt: new Date(String(row.created_at)).toISOString(), updatedAt: new Date(String(row.updated_at)).toISOString(), skuCount: Number(row.sku_count ?? 0), assetCount: Number(row.asset_count ?? 0), couponBatches: this.toProductCouponBatches(row.coupon_batches) };
   }
   private toAutoReplyProduct(row: Row): AutoReplyProductContext {
     return {

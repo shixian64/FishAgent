@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createMockProductsApi, type ProductsApi } from './api';
 import type { ProductDetailState, ProductDraftInput, ProductDraftPatch, ProductFilters, ProductSyncResultVM, ProductMutationError, ProductsLoadError, ProductsQueryState, ProductVM, XianyuDetailState } from './types';
 import type { ProductPublishFormValues } from './product-publish';
@@ -76,6 +76,7 @@ export interface ProductsController {
   setFilters: (filters: ProductFilters | ((previous: ProductFilters) => ProductFilters)) => void;
   setKeyword: (keyword: string) => void;
   reload: () => Promise<void>;
+  refreshOpenProduct: (id: string) => Promise<void>;
   openProduct: (productId: string) => Promise<void>;
   closeProduct: () => void;
   openXianyuDetail: (productId: string) => Promise<void>;
@@ -92,6 +93,7 @@ export interface ProductsController {
   previewProduct: (values: Pick<ProductPublishFormValues, 'accountId' | 'title' | 'description' | 'attachments'>) => Promise<ProductPublishPreviewVM>;
   optimizeDescription: (input: { accountId: string; title: string; description: string }) => Promise<string>;
   syncFromXianyu: (accountId: string, cursor?: string) => Promise<ProductSyncResultVM | null>;
+  syncing: boolean;
   syncError: ProductMutationError | null;
   clearMutation: () => void;
   state: ProductsQueryState;
@@ -108,27 +110,44 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
   const [xianyuDetail, setXianyuDetail] = useState<XianyuDetailState>({ phase: 'idle', data: null, error: null });
   const [mutation, setMutation] = useState<ProductsMutationState>({ phase: 'idle', error: null });
   const [replyWriteError, setReplyWriteError] = useState<string | null>(null);
+  const syncInFlight = useRef(false);
+  const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<ProductMutationError | null>(null);
   const requestId = useRef(0);
   const detailRequestId = useRef(0);
   const xianyuDetailRequestId = useRef(0);
-  const filtersKey = useMemo(() => JSON.stringify(filters), [filters]);
+  // Mutations may finish after the operator has changed search, sort or page.
+  // A retained reload callback must use the currently committed query.
+  const listQuery = useRef<{ api: ProductsApi; filters: ProductFilters } | null>(null);
 
   const reload = useCallback(async () => {
+    const query = listQuery.current;
+    if (!query) return;
     const currentRequest = ++requestId.current;
-    setState((previous) => ({ ...previous, phase: 'loading', error: null }));
+    setState((previous) => ({ ...previous, phase: 'loading', listedProductIds: undefined, error: null }));
     try {
-      const data = await productsApi.list(filters);
+      const data = await query.api.list(query.filters);
       if (currentRequest !== requestId.current) return;
-      setState(previous => ({ phase: data.items.length === 0 ? 'empty' : 'success', data: { ...data, items: mergeProductRows(data.items, previous.data?.items ?? []) }, error: null }));
+      // A concurrent edit can remove the last match on this page. Refetch the
+      // last valid page with the same search and sort, rather than hiding pagination.
+      const lastPage = Math.max(1, data.totalPages);
+      if (!data.items.length && (query.filters.page ?? 1) > lastPage) {
+        setFilters(current => current === query.filters ? { ...current, page: lastPage } : current);
+        return;
+      }
+      setState(previous => ({ listedProductIds: data.items.map(row => row.id), phase: data.items.length === 0 ? 'empty' : 'success', data: { ...data, items: mergeProductRows(data.items, previous.data?.items ?? []) }, error: null }));
     } catch (error) {
       if (currentRequest !== requestId.current) return;
       const normalized = toProductsLoadError(error);
       setState({ phase: normalized.code === 'FORBIDDEN' ? 'forbidden' : 'error', data: null, error: normalized });
     }
-  }, [filters, productsApi]);
+  }, []);
 
-  useEffect(() => { void reload(); }, [filtersKey, reload]);
+  useLayoutEffect(() => {
+    listQuery.current = { api: productsApi, filters };
+    void reload();
+    return () => { listQuery.current = null; requestId.current++; };
+  }, [productsApi, filters, reload]);
 
   const openProduct = useCallback(async (productId: string) => {
     const currentRequest = ++detailRequestId.current;
@@ -144,6 +163,12 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     }
   }, [productsApi]);
 
+  // A mutation can finish after the user closed the panel or changed products.
+  const refreshOpenProduct = useCallback(async (id: string) => {
+    const request = detailRequestId.current;
+    const data = await productsApi.getDetail(id);
+    if (request === detailRequestId.current) setDetail(current => current.productId === id ? {phase:'success', productId:id, data, error:null} : current);
+  }, [productsApi]);
   const closeProduct = useCallback(() => { detailRequestId.current += 1; setDetail({ phase: 'idle', data: null, error: null }); }, []);
   const openXianyuDetail = useCallback(async (productId: string) => {
     const currentRequest = ++xianyuDetailRequestId.current;
@@ -180,8 +205,8 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     setMutation({ phase: 'saving', error: null });
     try {
       const product = await productsApi.createDraft(input);
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       return product;
     } catch (error) {
       setMutation({ phase: 'error', error: toProductsMutationError(error) });
@@ -192,6 +217,7 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     setMutation({ phase: 'saving', error: null });
     try {
       const result = await productsApi.publishProduct({
+        sourceProductId:values.sourceProductId,
         accountId: values.accountId.trim(),
         title: values.title.trim(),
         description: values.description.trim(),
@@ -199,13 +225,13 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
         priceMinor: yuanToMinor(values.priceYuan) ?? 0,
         originalPriceMinor: yuanToMinor(values.originalPriceYuan),
         postageMode: values.postageMode,
-        postageMinor: yuanToMinor(values.postageYuan),
+        postageMinor: values.postageMode === 'fixed' ? yuanToMinor(values.postageYuan) : undefined,
         location: values.location.trim() || undefined,
         specOverrides: values.specOverrides,
         attachments: values.attachments,
       });
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       return Boolean(result.product.externalProductRef || result.itemId);
     } catch (error) {
       setMutation({ phase: 'error', error: toProductsMutationError(error) });
@@ -214,22 +240,16 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
   }, [productsApi, reload]);
   const previewProduct = useCallback(async (values: Pick<ProductPublishFormValues, 'accountId' | 'title' | 'description' | 'attachments'>) => productsApi.previewProduct({ accountId: values.accountId.trim(), title: values.title.trim(), description: values.description.trim(), attachments: values.attachments }), [productsApi]);
   const optimizeDescription = useCallback(async (input: { accountId: string; title: string; description: string }) => {
-    try {
-      const result = await productsApi.optimizeDescription(input);
-      setMutation({ phase: 'idle', error: null });
-      return result.description;
-    } catch (error) {
-      setMutation({ phase: 'error', error: toProductsMutationError(error) });
-      return input.description;
-    }
+    const result = await productsApi.optimizeDescription(input);
+    return result.description;
   }, [productsApi]);
 
   const updateDraft = useCallback(async (productId: string, patch: ProductDraftPatch, configVersion: number) => {
     setMutation({ phase: 'saving', error: null });
     try {
       const product = await productsApi.updateDraft(productId, patch, { configVersion });
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       setDetail({ phase: 'success', productId, data: product, error: null });
       return product;
     } catch (error) {
@@ -241,19 +261,35 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
       return null;
     }
   }, [productsApi, reload]);
+  // Apply a single product read/write receipt without invalidating unrelated rows
+  // or resurrecting a product that is no longer in the current search.
+  const applyProductSnapshot = useCallback((saved: ProductVM) => {
+    setState(current => current.data ? {
+      ...current, data: { ...current.data, items: current.data.items.map(row =>
+        row.id === saved.id && row.configVersion <= saved.configVersion ? saved : row) },
+    } : current);
+    setDetail(current => current.data?.id === saved.id && current.data.configVersion <= saved.configVersion ? { ...current, data: saved } : current);
+  }, []);
   const setAutoReplyEnabled = useCallback(async (product: ProductVM, enabled: boolean) => {
     setReplyWriteError(null);
     try {
       const saved = await productsApi.setAutoReplyEnabled(product.id, { accountId: product.accountId, configVersion: product.configVersion, enabled });
-      setState((current) => current.data ? {
-        ...current, data: { ...current.data, items: current.data.items.map((row) => row.id === saved.id && row.configVersion <= saved.configVersion ? saved : row) },
-      } : current);
-      setDetail((current) => current.data?.id === saved.id && current.data.configVersion <= saved.configVersion ? { ...current, data: saved } : current);
+      applyProductSnapshot(saved);
     } catch (error) {
       const failure = toProductsMutationError(error);
-      setReplyWriteError(`「${product.title}」自动回复未保存：${failure.code === 'VERSION_CONFLICT' ? '商品已被更新，请刷新列表后重试。' : failure.message}`);
+      let message = failure.message;
+      if (failure.code === 'VERSION_CONFLICT') {
+        try {
+          const latest = await productsApi.getDetail(product.id);
+          applyProductSnapshot(latest);
+          message = '商品已被更新，已重新读取当前状态，请核对开关。';
+        } catch {
+          message = '商品已被更新，读取最新状态失败，请刷新列表后重试。';
+        }
+      }
+      setReplyWriteError(`「${product.title}」自动回复未保存：${message}`);
     }
-  }, [productsApi]);
+  }, [productsApi, applyProductSnapshot]);
   const updateKnowledgeBase = useCallback(async (product: NonNullable<ProductDetailState['data']>, knowledgeBase: string) => {
     setMutation({ phase: 'saving', error: null });
     try {
@@ -262,24 +298,28 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
         knowledgeBase: knowledgeBase.trim() || null,
         configVersion: product.configVersion,
       });
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       return updated;
     } catch (error) {
       const normalized = toProductsMutationError(error);
       if (normalized.code === 'VERSION_CONFLICT') {
-        try { normalized.conflict = { server: await productsApi.getDetail(product.id), local: { knowledgeBase } }; } catch { normalized.conflict = { local: { knowledgeBase } }; }
+        try {
+          const server = await productsApi.getDetail(product.id);
+          normalized.conflict = { server, local: { knowledgeBase } };
+          applyProductSnapshot(server);
+        } catch { normalized.conflict = { local: { knowledgeBase } }; }
       }
       setMutation({ phase: 'error', error: normalized });
       return null;
     }
-  }, [productsApi, reload]);
+  }, [productsApi, reload, applyProductSnapshot]);
   const generateKnowledgeBaseFromConversations = useCallback(async (product: ProductVM) => {
     setMutation({ phase: 'saving', error: null });
     try {
       const result = await productsApi.generateKnowledgeBaseFromConversations(product.id, { accountId: product.accountId, configVersion: product.configVersion });
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       return result;
     } catch (error) {
       const normalized = toProductsMutationError(error);
@@ -294,8 +334,8 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     setMutation({ phase: 'saving', error: null });
     try {
       const result = await productsApi.optimizeKnowledgeBase(product.id, { accountId: product.accountId, configVersion: product.configVersion });
-      setMutation({ phase: 'success', error: null });
       await reload();
+      setMutation({ phase: 'success', error: null });
       return result;
     } catch (error) {
       const normalized = toProductsMutationError(error);
@@ -307,21 +347,23 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     }
   }, [productsApi, reload]);
   const syncFromXianyu = useCallback(async (accountId: string, cursor?: string) => {
+    if (syncInFlight.current) return null;
+    syncInFlight.current = true;
+    setSyncing(true);
     setSyncError(null);
-    setMutation({ phase: 'saving', error: null });
     try {
       const result = await productsApi.syncFromXianyu(accountId, { cursor });
-      setMutation({ phase: 'success', error: null });
       await reload();
       return result;
     } catch (error) {
-      const normalized = toProductsMutationError(error);
-      setSyncError(normalized);
-      setMutation({ phase: 'error', error: normalized });
+      setSyncError(toProductsMutationError(error));
       return null;
+    } finally {
+      syncInFlight.current = false;
+      setSyncing(false);
     }
   }, [productsApi, reload]);
   const clearMutation = useCallback(() => setMutation({ phase: 'idle', error: null }), []);
 
-  return { filters, setFilters, setKeyword, reload, openProduct, closeProduct, openXianyuDetail, syncXianyuDetail, closeXianyuDetail, createDraft, updateDraft, setAutoReplyEnabled, replyWriteError, updateKnowledgeBase, generateKnowledgeBaseFromConversations, optimizeKnowledgeBase, publishProduct, previewProduct, optimizeDescription, syncFromXianyu, syncError, clearMutation, state, detail, xianyuDetail, mutation };
+  return { filters, setFilters, setKeyword, reload, refreshOpenProduct, openProduct, closeProduct, openXianyuDetail, syncXianyuDetail, closeXianyuDetail, createDraft, updateDraft, setAutoReplyEnabled, replyWriteError, updateKnowledgeBase, generateKnowledgeBaseFromConversations, optimizeKnowledgeBase, publishProduct, previewProduct, optimizeDescription, syncFromXianyu, syncing, syncError, clearMutation, state, detail, xianyuDetail, mutation };
 }

@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { createMockProductAutomationApi, createProductAutomationApi, MOCK_AUTOMATION_COUPONS, toAutomationConfig, toAutomationConfigWire } from './api';
+import { createMockProductAutomationApi, createProductAutomationApi, MOCK_AUTOMATION_COUPONS, toAutomationConfig, toAutomationConfigWire, toAutomationBatchWire } from './api';
 import { AutomationDrawer, buildAutomationCouponOptions, buildValidatedAutomationUpdate, filterAutomationCouponOptions, resolveDeliveryCouponIds, resolveGiftCouponIds } from './components/AutomationDrawer';
 import { BatchAutomationDialog } from './components/BatchAutomationDialog';
 import { CouponPickerDialog } from './components/CouponPickerDialog';
@@ -39,6 +39,16 @@ describe('product automation API', () => {
     expect(saveCall?.options).toMatchObject({ headers: expect.objectContaining({ 'If-Match-Version': '7', 'Idempotency-Key': expect.any(String) }) });
     const batchCall = calls.find((call) => call.path.endsWith('/automation/batch'));
     expect(batchCall?.body).toMatchObject({ productIds: ['product-1'], expectedConfigVersions: { 'product-1': 8 }, config: { paidAutoDelivery: { enabled: false } } });
+  });
+
+  it('sends only explicitly selected batch settings, preserving per-product defaults', () => {
+    const common = { productIds: ['first','second'], apply: { delivery:true, gift:true, reprice:true, review:true } };
+    const rules = { delivery:{enabled:false}, gift:{enabled:true}, reprice:{enabled:false}, review:{enabled:true} };
+    expect(toAutomationBatchWire({...common,rules}).config).toEqual({
+      paidAutoDelivery:{enabled:false},reviewGift:{enabled:true},unpaidAutoReprice:{enabled:false},reviewReminder:{enabled:true}
+    });
+    expect(toAutomationBatchWire({...common, rules:{...rules, reprice:{enabled:true,targetPriceMinor:1990}}}).config.unpaidAutoReprice)
+      .toEqual({enabled:true,targetPriceMinor:1990});
   });
 
   it('loads every coupon page for the automation picker', async () => {
@@ -289,7 +299,7 @@ describe('product automation components', () => {
     const html = renderToStaticMarkup(createElement(BatchAutomationDialog, { open: true, productIds: [], onCancel: vi.fn(), onSave: vi.fn() }));
     expect(html).toContain('批量配置自动化');
     expect(html).toContain('应用付款后自动发货');
-    expect(html).toContain('保存并启用');
+    expect(html).toContain('保存所选规则');
     expect(html).toMatch(/disabled=""/);
   });
 });

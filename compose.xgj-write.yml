@@ -1,0 +1,11 @@
+# Explicitly layered AFTER compose.xgj-preview.yml. Never used by the default deployment.
+services:
+  api:
+    environment:
+      XGJ_WEB_WRITE: "1"
+    volumes:
+      - xgj_operation_journal:/var/lib/fishagent/.fishagent-xgj
+volumes:
+  xgj_operation_journal:
+    external: true
+    name: fishagent_xgj_operation_journal

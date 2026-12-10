@@ -1,3 +1,5 @@
+import { reconcileXgjDraft, applyXgjDraft, writeEnabled, previewBinding, previewXgjDraft } from './xgj-description-preview.js';
+import { deleteListing, previewDeleteListing, reconcileDeleteListing } from './listing-delete.js';
 import { listingDescriptionProduct, readListingDescription, saveDescriptionDraft } from './listing-description.js';
 import { isRoutineAudit } from './record-retention-policy.js';
 import { VerificationRuntime, type VerificationRuntimeOptions } from './verification-runtime.js';
@@ -73,6 +75,7 @@ import { XianyuPasswordHttp } from './xianyu-password-http.js';
 import {OfficialPasswordDeviceFactory} from './password-device-sdk.js';
 
 export interface AppRuntime {
+  xgjPreview: { binding: typeof previewBinding; check: typeof previewXgjDraft; reconcile: typeof reconcileXgjDraft; apply: typeof applyXgjDraft };
   config: AppConfig;
   store: Store;
   auth: AuthService;
@@ -454,7 +457,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
     await store.recordAudit({ id: auditId, actorType: 'admin', actorId: input.actorId, action: input.action, targetRef: input.targetRef, requestId: input.requestId, traceId: input.traceId, payloadDigest: digestJson(input.payload), accountId: input.accountId, createdAt: new Date().toISOString() });
     return auditId;
   };
-  const productPublisher = new ProductPublishService(xianyu, products, resolveAccountModelClient, productAudit);
+  const productPublisher = new ProductPublishService(xianyu, products, resolveAccountModelClient, productAudit, store);
   const productKnowledgeBase = new ProductKnowledgeBaseService(store, products, resolveAccountModelClient, productAudit);
   const xianyuItemDetail = new XianyuItemDetailService(store, xianyu, objectStorage, async (input) => {
     const auditId = createId();
@@ -571,6 +574,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
 
   const server = createServer((request, response) => { void handleRequest(runtime, request, response); });
   const runtime: AppRuntime = {
+    xgjPreview: {binding:previewBinding,check:previewXgjDraft,apply:applyXgjDraft,reconcile:reconcileXgjDraft},
     config, store, auth, invites, accounts, coupons, orders, orderDelivery, products, productPublisher, productKnowledgeBase, productAutomation, productAutomationTrigger, productAutomationWorker, paymentEventWorker, productSync, credentials, apiKeyCredentials, openaiSettings, modelProviderRuntime, dashboard, messages, autoReply, autoReplyRepair, autoReplyAgentSettings, autoReplyActivity, redisRealtime, verificationRecoveryBridge, imOwnerServer, workspace, piSkills, workspaceCommands, workspaceRuntime, qrLogin, xianyu, xianyuItemDetail, objectStorage, xianyuIm,
     server, verification, verificationRealtime, verificationBrowser, passwordLogin, passwordRelogin,
     async listen() {
@@ -1645,15 +1649,65 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     return undefined;
   }
 
-  const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read))?$/);
+  const deleteMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/delete-listing(?:\/(preview|reconcile))?$/);
+  if (deleteMatch && ctx.method === 'POST') {
+    const adminId = authContext.admin.id;
+    return mutation(runtime, ctx, authContext, undefined, async () => success(ctx, await (deleteMatch[2] === 'preview' ? previewDeleteListing : deleteMatch[2] === 'reconcile' ? reconcileDeleteListing : deleteListing)(runtime.store, runtime.xianyu,
+      { adminId, productId: decodeURIComponent(deleteMatch[1]), body: ctx.body, requestId: ctx.requestId, traceId: ctx.traceId })));
+  }
+  const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read|xgj-preview|xgj-apply|xgj-reconcile))?$/);
   if (descriptionMatch && (ctx.method === 'GET' && !descriptionMatch[2] || ctx.method === 'POST')) {
     response.setHeader('Cache-Control','private, no-store');
     const adminId = authContext.admin.id;
     const p = await listingDescriptionProduct(runtime.store, adminId, decodeURIComponent(descriptionMatch[1]));
-    if (ctx.method === 'GET') return success(ctx, { itemId: p.externalProductRef, draft: await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef) ?? null });
+    const scope = {adminId, role:authContext.admin.role, accountId:p.accountId, itemId:p.externalProductRef};
+    if (ctx.method === 'GET') {
+      const binding=!p.listingDeleteState ? await runtime.xgjPreview.binding(scope) : undefined;
+      return success(ctx,{itemId:p.externalProductRef,draft:await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef) ?? null,
+        xgjPreviewEnabled:Boolean(binding),xgjReconcileEnabled:Boolean(binding && writeEnabled(binding,scope))});
+    }
+    if (descriptionMatch[2] === 'xgj-reconcile') return mutation(runtime,ctx,authContext,p.accountId,() =>
+      runtime.store.withListingDeleteLock(p.id,async()=>{
+        const current=await listingDescriptionProduct(runtime.store,adminId,p.id);
+        const binding=await runtime.xgjPreview.binding(scope);
+        if(!binding || !writeEnabled(binding,scope) || current.accountId!==scope.accountId ||
+          current.externalProductRef!==scope.itemId || current.listingDeleteState || ctx.body.itemId!==scope.itemId)
+          throw new ServiceError(409,'XGJ_VERIFY_INVALID','原商品绑定已变化，无法确认');
+        const live=await readListingDescription(runtime.store,runtime.xianyu,adminId,current);
+        if(!live.sellerVerified) throw new ServiceError(409,'XGJ_OWNER_UNVERIFIED','无法核实原商品卖家，未确认');
+        return success(ctx,await runtime.xgjPreview.reconcile(binding,scope,live.description,ctx.body.confirmOperation));
+      }));
+    if (descriptionMatch[2] === 'xgj-apply') return mutation(runtime,ctx,authContext,p.accountId,() =>
+      runtime.store.withListingDeleteLock(p.id,async()=>{
+        const current=await listingDescriptionProduct(runtime.store,adminId,p.id);
+        const binding=await runtime.xgjPreview.binding(scope);
+        if(current.accountId!==scope.accountId || current.externalProductRef!==scope.itemId || current.listingDeleteState ||
+          !binding || !writeEnabled(binding,scope)) throw new ServiceError(409,'XGJ_WRITE_DISABLED','未启用此商品的管家写入');
+        const draft=await runtime.store.getDescriptionDraft(adminId,p.id,scope.itemId);
+        if(!draft || draft.revision!==ctx.body.revision || ctx.body.confirmItemId!==scope.itemId)
+          throw new ServiceError(409,'XGJ_STALE_PREVIEW','请确认原商品编号与已保存的草稿版本');
+        const live=await readListingDescription(runtime.store,runtime.xianyu,adminId,current);
+        if(!live.sellerVerified || live.description!==draft.base)
+          throw new ServiceError(409,'XGJ_BASE_CONFLICT','原商品身份或旧描述不一致，未提交');
+        return success(ctx,await runtime.xgjPreview.apply(binding,scope,draft,ctx.body.permit));
+      }));
+    if (descriptionMatch[2] === 'xgj-preview') return mutation(runtime, ctx, authContext, p.accountId, async () => {
+      const binding = await runtime.xgjPreview.binding(scope);
+      if (!binding || p.listingDeleteState) throw new ServiceError(409,'XGJ_NOT_ENABLED','未启用此商品的闲管家预览');
+      const draft = await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef);
+      if (!draft || draft.revision !== ctx.body.revision || ctx.body.itemId !== p.externalProductRef)
+        throw new ServiceError(409,'DESCRIPTION_DRAFT_CONFLICT','草稿或商品已变化，请重新加载');
+      const live = await readListingDescription(runtime.store,runtime.xianyu,adminId,p);
+      if (!live.sellerVerified || live.description !== draft.base)
+        throw new ServiceError(409,'XGJ_BASE_CONFLICT','卖家身份或原商品描述与草稿基线不一致，未提交');
+      const result = await runtime.xgjPreview.check(binding,scope,draft);
+      const current = await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef);
+      if (current?.revision !== draft.revision) throw new ServiceError(409,'DESCRIPTION_DRAFT_CONFLICT','核对期间草稿已变化，请重新加载');
+      return success(ctx,result);
+    });
     return mutation(runtime, ctx, authContext, p.accountId, async () => success(ctx, descriptionMatch[2]
       ? await readListingDescription(runtime.store, runtime.xianyu, adminId, p)
-      : await saveDescriptionDraft(runtime.store, adminId, p, ctx.body)));
+      : await runtime.store.withListingDeleteLock(p.id,()=>saveDescriptionDraft(runtime.store, adminId, p, ctx.body))));
   }
   const productDetailMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/(?:xianyu-detail|detail)(?:\/refresh)?$/);
   if (productDetailMatch && (ctx.method === 'GET' || ctx.method === 'POST')) {
@@ -1692,11 +1746,15 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
       return success(ctx, saved);
     });
   }
+  const republishCheck = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/republish-check$/);
+  if (republishCheck && ctx.method==='POST') return mutation(runtime,ctx,authContext,undefined,async()=>success(ctx,
+    await runtime.productPublisher.reconcile(authContext.admin.id,decodeURIComponent(republishCheck[1]),ctx.body.itemId)));
   if (ctx.path === '/api/v1/products/publish' && ctx.method === 'POST') {
     const accountId = optionalString(ctx.body.accountId);
     return mutation(runtime, ctx, authContext, accountId, async () => {
       if (!accountId) throw new ServiceError(422, 'VALIDATION_FAILED', 'accountId is required');
       const published = await runtime.productPublisher.publish({
+        sourceProductId: optionalString(ctx.body.sourceProductId),
         adminId: authContext.admin.id,
         accountId,
         title: String(ctx.body.title ?? ''),
@@ -2265,15 +2323,15 @@ function parseExpectedProductVersion(ctx: RequestContext): number {
   return value;
 }
 
-type ProductView = Omit<ProductRecord, 'attributes'> & { attributesJson: Record<string, unknown> };
+type ProductView = Omit<ProductRecord, 'attributes'|'republishAttempt'> & { republishAttempt?:{state:'pending'|'completed';itemId?:string}; attributesJson: Record<string, unknown> };
 
 function toProductListView(result: ProductListResult): Omit<ProductListResult, 'items'> & { items: ProductView[] } {
   return { ...result, items: result.items.map(toProductView) };
 }
 
 function toProductView(product: ProductRecord): ProductView {
-  const { attributes, ...rest } = product;
-  return { ...rest, attributesJson: attributes };
+  const { attributes, republishAttempt: op, ...rest } = product;
+  return { ...rest, attributesJson: attributes, ...(op ? {republishAttempt:{state:op.state,itemId:op.itemId}} : {}) };
 }
 
 function readCookieValue(cookieHeader: string, name: string): string | undefined {

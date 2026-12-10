@@ -2,6 +2,7 @@ import type { ProductDraftInput, ProductDraftPatch, ProductPublishImageMeta } fr
 import { yuanToMinor } from './product-publish';
 
 export type ProductFormValues = {
+  sourceProductId?: string;
   accountId: string;
   title: string;
   description: string;
@@ -25,10 +26,12 @@ export function validateProductForm(values: ProductFormValues): ProductFormError
   if (values.description.length > 5000) errors.description = '商品描述不能超过 5000 个字符。';
   if (values.categoryCode.length > 64) errors.categoryCode = '分类编码不能超过 64 个字符。';
   if (values.priceYuan !== undefined) {
-    if (values.priceYuan.trim() && (!/^\d+(?:\.\d{1,2})?$/.test(values.priceYuan.trim()) || Number(values.priceYuan) < 0)) errors.priceYuan = '售价必须是非负金额，最多保留 2 位小数。';
-    if (values.originalPriceYuan?.trim() && (!/^\d+(?:\.\d{1,2})?$/.test(values.originalPriceYuan.trim()) || Number(values.originalPriceYuan) < 0)) errors.originalPriceYuan = '原价必须是非负金额，最多保留 2 位小数。';
-    if (values.postageYuan?.trim() && (!/^\d+(?:\.\d{1,2})?$/.test(values.postageYuan.trim()) || Number(values.postageYuan) < 0)) errors.postageYuan = '邮费必须是非负金额，最多保留 2 位小数。';
-    if ((values.postageMode === 'fixed' || values.postageMode === 'buyer') && !values.postageYuan?.trim()) errors.postageYuan = '一口价模式必须填写邮费。';
+    if (values.priceYuan.trim() && yuanToMinor(values.priceYuan) === undefined) errors.priceYuan = '请填写有效售价，最多保留 2 位小数。';
+    if (values.originalPriceYuan?.trim() && yuanToMinor(values.originalPriceYuan) === undefined) errors.originalPriceYuan = '请填写有效原价，最多保留 2 位小数。';
+    if (values.postageMode === 'fixed' || values.postageMode === 'buyer') {
+      if (!values.postageYuan?.trim()) errors.postageYuan = '一口价模式必须填写邮费。';
+      else if (yuanToMinor(values.postageYuan) === undefined) errors.postageYuan = '请填写有效邮费，最多保留 2 位小数。';
+    }
   } else if (values.priceMinor.trim() && (!/^\d+$/.test(values.priceMinor.trim()) || Number(values.priceMinor) < 0)) errors.priceMinor = '价格必须是非负整数（单位：分）。';
   return errors;
 }
@@ -36,9 +39,10 @@ export function validateProductForm(values: ProductFormValues): ProductFormError
 function publishMeta(values: ProductFormValues) {
   if (values.priceYuan === undefined && values.originalPriceYuan === undefined && values.postageMode === undefined && values.postageYuan === undefined && values.location === undefined && values.publishImages === undefined) return undefined;
   return {
+    ...(values.sourceProductId ? {sourceProductId:values.sourceProductId} : {}),
     originalPriceMinor: yuanToMinor(values.originalPriceYuan),
     postageMode: values.postageMode ?? 'free',
-    postageMinor: yuanToMinor(values.postageYuan),
+    postageMinor: values.postageMode === 'fixed' || values.postageMode === 'buyer' ? yuanToMinor(values.postageYuan) : undefined,
     location: values.location?.trim() || undefined,
     images: values.publishImages ?? [],
   };

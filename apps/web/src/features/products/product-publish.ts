@@ -36,7 +36,24 @@ export type ProductPublishSpecOverride = ProductPublishSpecOption & {
   propertyName: string;
 };
 
+export function specOptionKey(option: ProductPublishSpecOption): string {
+  return JSON.stringify([option.valueId, option.channelCatId, option.catId, option.tbCatId,
+    option.valueName, option.catName, option.text]);
+}
+
+// Only carry an operator's choice forward if it still exists in the new preview.
+// Defaults are resolved from the current recommendation, never saved as manual choices.
+export function resolvePreviewOverrides(specs: ProductPublishSpecPreview[], manual: ProductPublishSpecOverride[] = [], includeDefaults = false): ProductPublishSpecOverride[] {
+  return specs.flatMap(spec => {
+    const choice = manual.find(item => item.propertyId === spec.propertyId);
+    const match = choice && spec.options.find(option => specOptionKey(option) === specOptionKey(choice));
+    const option = match ?? (includeDefaults ? spec.selected : undefined);
+    return option ? [{ ...option, propertyId: spec.propertyId, propertyName: spec.propertyName }] : [];
+  });
+}
+
 export type ProductPublishFormValues = {
+  sourceProductId?: string;
   accountId: string;
   title: string;
   description: string;
@@ -54,13 +71,17 @@ export type ProductPublishFormValues = {
 export const DEFAULT_PRODUCT_DESCRIPTION = '全新降噪蓝牙耳机 Pro，通勤和居家都适合。\n• 主动降噪，地铁 / 飞机环境更安静\n• 单次续航约 8 小时，充电盒可补电 3 次\n• 支持双设备连接，Type-C 充电\n\n成色：全新未拆封｜发货：24 小时内';
 
 export function formatYuan(minor?: number): string {
-  return minor === undefined ? '' : (minor / 100).toFixed(2).replace(/\.00$/, '');
+  if (minor === undefined || !Number.isSafeInteger(minor) || minor < 0) return '';
+  const digits = String(minor).padStart(3, '0');
+  const fraction = digits.slice(-2);
+  return digits.slice(0, -2) + (fraction === '00' ? '' : '.' + fraction);
 }
 
 export function yuanToMinor(value?: string): number | undefined {
-  if (!value?.trim()) return undefined;
-  const numeric = Number(value.trim());
-  return Number.isFinite(numeric) && numeric >= 0 ? Math.round(numeric * 100) : undefined;
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value?.trim() ?? '');
+  if (!match) return undefined;
+  const cents = Number(match[1] + (match[2] ?? '').padEnd(2, '0'));
+  return Number.isSafeInteger(cents) ? cents : undefined;
 }
 
 export function inferProductCategory(title: string, description: string): { code: string; label: string; hint: string } {
@@ -103,6 +124,7 @@ export function publishMetaFromProduct(product?: ProductVM | null): ProductPubli
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const value = raw as Record<string, unknown>;
   return {
+    sourceProductId:typeof value.sourceProductId==='string' ? value.sourceProductId : undefined,
     originalPriceMinor: typeof value.originalPriceMinor === 'number' ? value.originalPriceMinor : undefined,
     postageMode: normalizePostageMode(value.postageMode),
     postageMinor: typeof value.postageMinor === 'number' ? value.postageMinor : undefined,
@@ -115,6 +137,7 @@ export function createInitialProductPublishValues(accountId?: string, product?: 
   const meta = publishMetaFromProduct(product);
   const category = inferProductCategory(product?.title ?? '', product?.description ?? '');
   return {
+    ...(product?.externalProductRef ? {sourceProductId:product.id} : meta.sourceProductId ? {sourceProductId:meta.sourceProductId} : {}),
     accountId: product?.accountId ?? accountId ?? '',
     title: product?.title ?? '',
     description: product?.description ?? '',

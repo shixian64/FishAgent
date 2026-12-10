@@ -7,8 +7,8 @@ for (const kind of ['memory','postgres']) test('listing description: separate dr
   const a=await f.actor('owner@example.test'), b=await f.actor('other@example.test');
   const ac=await f.runtime.store.createAccount({adminId:a.id,sellerRef:'5811',platform:'xianyu'});
   const product=await f.runtime.store.createProduct({adminId:a.id,accountId:ac.id,title:'原商品',status:'published',description:'列表摘要',externalProductRef:'1234'});
-  let itemId='1234', desc=' 原描述\n第二行 ', seller='5811', reads=0;
-  f.runtime.xianyu.fetchItemDetail=async()=>{reads++;return {success:true,response:{data:{itemDO:{itemId,desc},sellerDO:{sellerId:seller}}},summary:{itemId:'1234',description:'不能当成原文'}}};
+  let itemId='1234', desc=' 原描述\n第二行 ', seller='5811', richTextDesc, reads=0;
+  f.runtime.xianyu.fetchItemDetail=async()=>{reads++;return {success:true,response:{data:{itemDO:{itemId,desc,richTextDesc},sellerDO:{sellerId:seller}}},summary:{itemId:'1234',description:'不能当成原文'}}};
   const url='/api/v1/products/'+product.id+'/listing-description';
   const post=(suffix,body,actor=a)=>f.request(url+suffix,{...actor,method:'POST',key:crypto.randomUUID(),body});
   assert.equal((await f.request(url,a)).body.data.draft,null);
@@ -27,6 +27,10 @@ for (const kind of ['memory','postgres']) test('listing description: separate dr
   const changed=await post('',{...draft,base:desc,revision:1});
   assert.equal(changed.body.data.revision,2);
   desc=draft.text; assert.equal((await post('/read')).body.data.description,draft.text);
+  richTextDesc='<p>additional formatting or content</p>';
+  assert.equal((await post('/read')).body.error.code,'LISTING_TEXT_UNAVAILABLE');
+  richTextDesc=desc; assert.equal((await post('/read')).body.data.description,desc);
+  richTextDesc=undefined;
   seller='9999';assert.equal((await post('/read')).body.error.code,'LISTING_OWNER_MISMATCH');
   seller=undefined; assert.equal((await post('/read')).body.data.sellerVerified,false);
   itemId=undefined; assert.equal((await post('/read')).body.error.code,'LISTING_ID_MISMATCH');

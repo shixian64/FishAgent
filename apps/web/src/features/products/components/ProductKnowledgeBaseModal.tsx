@@ -19,23 +19,25 @@ export function ProductKnowledgeBaseModal({ product, saving, error, onClose, onS
   const [confirmClose, setConfirmClose] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
+  const dirty = mode === 'edit' && draft !== baseContent;
+  const conflict = dirty && initialContent !== baseContent;
   useEffect(() => {
-    const nextContent = product.knowledgeBase ?? '';
-    setBaseContent(nextContent);
-    setDraft(nextContent);
-    setMode(nextContent.trim() ? 'view' : 'edit');
+    if (dirty || initialContent === baseContent) return;
+    setBaseContent(initialContent);
+    setDraft(initialContent);
+    setMode(initialContent.trim() ? 'view' : 'edit');
     setConfirmClose(false);
     setActionNotice(null);
-  }, [product.id, product.knowledgeBase]);
+  }, [initialContent, baseContent, dirty]);
 
-  const dirty = mode === 'edit' && draft !== baseContent;
   const requestClose = () => {
+    if (saving) return;
     if (dirty) setConfirmClose(true);
     else onClose();
   };
 
   const save = async () => {
-    if (saving) return;
+    if (saving || conflict) return;
     const ok = await onSave(draft);
     if (ok) onClose();
   };
@@ -73,6 +75,12 @@ export function ProductKnowledgeBaseModal({ product, saving, error, onClose, onS
         <button className="icon-button" type="button" aria-label="关闭知识库" onClick={requestClose} disabled={saving}>×</button>
       </header>
       {error && <div className="products-inline-error product-knowledge-base-error" role="alert">{error.message}</div>}
+      {conflict && <section className="product-knowledge-base-notice" aria-label="知识库版本冲突">
+        <p role="status">知识库已在其他位置更新。你的草稿已保留；请对照最新内容后再保存。</p>
+        <pre>{initialContent || '（最新内容为空）'}</pre>
+        <button className="btn ghost" type="button" disabled={saving} onClick={() => setBaseContent(initialContent)}>已核对，保留我的草稿</button>
+        <button className="btn ghost" type="button" disabled={saving} onClick={() => { setBaseContent(initialContent); setDraft(initialContent); }}>放弃草稿，使用最新内容</button>
+      </section>}
       {actionNotice && <div className="product-knowledge-base-notice" role="status">{actionNotice}</div>}
       <div className="product-knowledge-base-body">
         {mode === 'view' ? <section className="product-knowledge-base-view" aria-label="知识库内容">
@@ -81,12 +89,12 @@ export function ProductKnowledgeBaseModal({ product, saving, error, onClose, onS
           {!baseContent && <p className="product-knowledge-base-hint">知识库内容会按商品单独保存，并提供给自动回复 Agent 查询商品时使用。</p>}
         </section> : <section className="product-knowledge-base-edit" aria-label="编辑知识库">
           <label htmlFor="product-knowledge-base-input">知识库内容</label>
-          <TextAreaField id="product-knowledge-base-input" data-testid="product-knowledge-base-input" className="product-knowledge-base-textarea" value={draft} maxLength={5000} onChange={(event) => setDraft(event.target.value)} placeholder="例如：支持数字资料交付；付款后自动发送下载说明；只回答本商品相关问题。" autoFocus />
+          <TextAreaField id="product-knowledge-base-input" data-testid="product-knowledge-base-input" className="product-knowledge-base-textarea" value={draft} disabled={saving} maxLength={5000} onChange={(event) => setDraft(event.target.value)} placeholder="例如：支持数字资料交付；付款后自动发送下载说明；只回答本商品相关问题。" autoFocus />
           <div className="product-knowledge-base-editor-meta"><span>{dirty ? '请先保存当前修改，再使用对话整理或优化。' : '仅用于商品相关问答，建议写清交付方式、适用范围和限制。'}</span><span>{draft.length}/5000</span></div>
         </section>}
       </div>
       <footer className="product-knowledge-base-footer">
-        {mode === 'view' ? <><button className="btn ghost" type="button" onClick={requestClose}>关闭</button><button className="btn primary" type="button" data-testid="edit-product-knowledge-base" onClick={() => { setActionNotice(null); setMode('edit'); }}>编辑知识库</button></> : <><button className="btn ghost" type="button" data-testid="generate-product-knowledge-base" onClick={() => void generateFromConversations()} disabled={saving || dirty}>{saving ? '整理中…' : '从对话整理'}</button><button className="btn ghost" type="button" data-testid="optimize-product-knowledge-base" onClick={() => void optimizeKnowledgeBase()} disabled={saving || dirty || !draft.trim()}>{saving ? '优化中…' : '优化知识库'}</button><button className="btn ghost" type="button" onClick={requestClose} disabled={saving}>取消</button><button className="btn primary" type="button" data-testid="save-product-knowledge-base" onClick={() => void save()} disabled={saving}>{saving ? '保存中…' : '保存知识库'}</button></>}
+        {mode === 'view' ? <><button className="btn ghost" type="button" onClick={requestClose}>关闭</button><button className="btn primary" type="button" data-testid="edit-product-knowledge-base" onClick={() => { setActionNotice(null); setMode('edit'); }}>编辑知识库</button></> : <><button className="btn ghost" type="button" data-testid="generate-product-knowledge-base" onClick={() => void generateFromConversations()} disabled={saving || dirty}>{saving ? '整理中…' : '从对话整理'}</button><button className="btn ghost" type="button" data-testid="optimize-product-knowledge-base" onClick={() => void optimizeKnowledgeBase()} disabled={saving || dirty || !draft.trim()}>{saving ? '优化中…' : '优化知识库'}</button><button className="btn ghost" type="button" onClick={requestClose} disabled={saving}>取消</button><button className="btn primary" type="button" data-testid="save-product-knowledge-base" onClick={() => void save()} disabled={saving || conflict}>{saving ? '保存中…' : '保存知识库'}</button></>}
       </footer>
       {confirmClose && <div className="product-knowledge-base-confirm" role="alertdialog" aria-modal="false" aria-label="确认放弃修改"><strong>还没有保存修改</strong><p>关闭后本次编辑内容会丢失。</p><div><button className="btn ghost" type="button" onClick={() => setConfirmClose(false)} disabled={saving}>继续编辑</button><button className="btn danger" type="button" onClick={onClose} disabled={saving}>放弃修改</button></div></div>}
     </aside>

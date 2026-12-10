@@ -8,14 +8,30 @@ export async function testDatabase() {
   const url = new URL(process.env.INVITE_TEST_DATABASE_URL ?? 'postgres://xianyu:invite_test_only@127.0.0.1:55434/invite_test');
   const owner = new pg.Pool({ connectionString: url.href });
   const name = 'invite_' + randomUUID().replaceAll('-', '');
-  await owner.query('CREATE DATABASE ' + name);
+  try { await owner.query('CREATE DATABASE ' + name); }
+  catch (error) { await owner.end(); throw error; }
   url.pathname = '/' + name;
   const pool = new pg.Pool({ connectionString: url.href });
+  async function close() {
+    try {
+      await pool.end();
+      // pg-pool can finish end() before PostgreSQL sees every idle socket close.
+      // Plain DROP waits for draining sessions and reports 55006 on a real leak.
+      // FORCE instead signals healthy backends, surfacing unrelated 57P01 errors.
+      await owner.query('DROP DATABASE ' + name);
+    } finally {
+      await owner.end();
+    }
+  }
   try {
     const dir = new URL('../../migrations/', import.meta.url);
     for (const file of (await readdir(dir)).filter(file => file.endsWith('.sql')).sort()) await pool.query(await readFile(new URL(file, dir), 'utf8'));
-    return { pool, url: url.href, async close() { await pool.end(); await owner.query('DROP DATABASE ' + name + ' WITH (FORCE)'); await owner.end(); } };
-  } catch (error) { await pool.end(); await owner.query('DROP DATABASE ' + name + ' WITH (FORCE)'); await owner.end(); throw error; }
+    return { pool, url: url.href, close };
+  } catch (error) {
+    try { await close(); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], 'test database migration and cleanup failed'); }
+    throw error;
+  }
 }
 export async function fixture(kind = 'memory', env = {}) {
   const db = kind === 'postgres' ? await testDatabase() : undefined;

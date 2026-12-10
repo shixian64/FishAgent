@@ -24,6 +24,8 @@ export interface ProductCouponVM {
 }
 
 export interface ProductVM {
+  republishAttempt?: {state:'pending'|'completed';itemId?:string};
+  listingDeleteState?: 'pending' | 'deleted';
   id: string;
   accountId: string;
   externalProductRef?: string;
@@ -93,6 +95,7 @@ export interface ProductPublishImageMeta {
 }
 
 export interface ProductPublishMeta {
+  sourceProductId?: string;
   originalPriceMinor?: number;
   postageMode?: 'free' | 'distance' | 'fixed' | 'none' | 'seller' | 'buyer';
   postageMinor?: number;
@@ -139,6 +142,8 @@ export interface ProductsLoadError {
 }
 
 export interface ProductsQueryState {
+  /** Fresh on each completed list read; unchanged by local row patches. */
+  listedProductIds?: readonly string[];
   phase: ProductsLoadPhase;
   data: ProductsPageVM | null;
   error: ProductsLoadError | null;

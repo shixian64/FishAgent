@@ -9,12 +9,20 @@ export interface ProductsApiTransport {
 
 export interface ListingDescriptionDraft { base: string; text: string; revision: number }
 export interface ListingDescriptionApi {
-  load(id: string): Promise<{itemId: string; draft: ListingDescriptionDraft | null}>;
+  load(id: string): Promise<{itemId: string; draft: ListingDescriptionDraft | null; xgjPreviewEnabled?: boolean; xgjReconcileEnabled?: boolean}>;
+  reconcileXgj?(id:string,itemId:string,confirmOperation?:string):Promise<{
+    state:'no_pending'|'previously_confirmed'|'operator_required'|'pending'|'matched'|'seller_confirmed';itemId:string;operation?:string}>;
+  applyXgj?(id:string,confirmItemId:string,revision:number,permit:string):Promise<{state:'accepted_pending';itemId:string}>;
+  previewXgj?(id:string,itemId:string,revision:number):Promise<{state:"matched"|"unchanged"|"conflict"|"unverified";itemId:string;revision:number;permit?:string}>;
   read(id: string): Promise<{itemId: string; description: string; sellerVerified: boolean; checkedAt: string}>;
   save(id: string, itemId: string, draft: ListingDescriptionDraft): Promise<ListingDescriptionDraft>;
 }
 
 export interface ProductsApi {
+  reconcileRepublish?(id:string,itemId:string):Promise<{state:'completed';itemId:string}>;
+  deletePreview?(product: ProductVM): Promise<{itemId:string;description:string|null}>;
+  reconcileDeletion?(product: ProductVM, mode:'check'|'seller-confirmed-deleted', confirmItemId:string, confirmation?:string): Promise<{status:'online'|'archived';itemId:string}>;
+  deleteListing?(product: ProductVM, confirmItemId: string, backupDescription: string, manualBackup: boolean): Promise<{status: 'deleted'; itemId: string}>;
   listingDescription?: ListingDescriptionApi;
   list(filters?: ProductFilters): Promise<ProductsPageVM>;
   getDetail(productId: string): Promise<ProductVM>;
@@ -43,6 +51,7 @@ export interface ProductKnowledgeBaseActionVM {
 }
 
 export interface ProductPublishRequest {
+  sourceProductId?: string;
   accountId: string;
   title: string;
   description: string;
@@ -96,6 +105,8 @@ interface ApiEnvelope<T> {
 }
 
 interface ProductPayload {
+  republishAttempt?: ProductVM['republishAttempt'];
+  listingDeleteState?: ProductVM['listingDeleteState'];
   id: string;
   accountId: string;
   externalProductRef?: string;
@@ -235,6 +246,8 @@ function toProductVM(product: ProductPayload): ProductVM {
   return {
     id: product.id,
     accountId: product.accountId,
+    republishAttempt: product.republishAttempt,
+    listingDeleteState: product.listingDeleteState,
     externalProductRef: product.externalProductRef,
     title: product.title,
     description: product.description,
@@ -411,8 +424,25 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
   const listingPath = (id: string) => '/api/v1/products/' + encodeURIComponent(id) + '/listing-description';
   const listingPost = async <T>(path: string, body?: unknown): Promise<T> => unwrapEnvelope(await requireTransportMethod(transport, 'post')<ApiEnvelope<T>>(path, body, {headers:{'Idempotency-Key':idempotencyKey('listing-description')}}));
   return {
+    async reconcileRepublish(id,itemId) {
+      return unwrapEnvelope(await requireTransportMethod(transport,'post')<ApiEnvelope<{state:'completed';itemId:string}>>(
+        '/api/v1/products/'+encodeURIComponent(id)+'/republish-check',{itemId},{headers:{'Idempotency-Key':idempotencyKey('republish-check')}}));
+    },
+    deletePreview: product => listingPost('/api/v1/products/'+encodeURIComponent(product.id)+'/delete-listing/preview',
+      {accountId:product.accountId,confirmItemId:product.externalProductRef,configVersion:product.configVersion}),
+    reconcileDeletion: (product,mode,confirmItemId,confirmation) => listingPost('/api/v1/products/'+encodeURIComponent(product.id)+'/delete-listing/reconcile',
+      {accountId:product.accountId,confirmItemId,configVersion:product.configVersion,mode,confirmation}),
+    async deleteListing(product, confirmItemId, backupDescription, manualBackup) {
+      return unwrapEnvelope(await requireTransportMethod(transport, 'post')<ApiEnvelope<{status:'deleted';itemId:string}>>(
+        '/api/v1/products/' + encodeURIComponent(product.id) + '/delete-listing',
+        {accountId:product.accountId, configVersion:product.configVersion, confirmItemId, backupDescription, manualBackup},
+        {headers:{'Idempotency-Key':idempotencyKey('delete-listing')}}));
+    },
     listingDescription: {
       async load(id) { return unwrapEnvelope(await transport.get<ApiEnvelope<{itemId:string;draft:ListingDescriptionDraft|null}>>(listingPath(id))); },
+      reconcileXgj: (id,itemId,confirmOperation) => listingPost(listingPath(id) + '/xgj-reconcile',{itemId,confirmOperation}),
+      applyXgj: (id,confirmItemId,revision,permit) => listingPost(listingPath(id) + '/xgj-apply',{confirmItemId,revision,permit}),
+      previewXgj: (id,itemId,revision) => listingPost(listingPath(id) + '/xgj-preview',{itemId,revision}),
       read: id => listingPost(listingPath(id) + '/read'),
       save: (id,itemId,draft) => listingPost(listingPath(id), {itemId,...draft}),
     },
@@ -448,12 +478,7 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
     },
     async updateDraft(productId, patch, options) {
       const patchRequest = requireTransportMethod(transport, 'patch');
-      const body = {
-        ...patch,
-        ...(patch.publishMeta ? { attributesJson: { publish: patch.publishMeta } } : {}),
-      };
-      delete (body as { publishMeta?: unknown }).publishMeta;
-      const payload = await patchRequest<ProductPayload | ApiEnvelope<ProductPayload>>(`/api/v1/products/${encodeURIComponent(productId)}`, body, {
+      const payload = await patchRequest<ProductPayload | ApiEnvelope<ProductPayload>>(`/api/v1/products/${encodeURIComponent(productId)}`, patch, {
         headers: {
           'Idempotency-Key': options.idempotencyKey ?? idempotencyKey('product-update'),
           'If-Match-Version': String(options.configVersion),
@@ -497,6 +522,7 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
     async publishProduct(input, options = {}) {
       const post = requireTransportMethod(transport, 'post');
       const form = new FormData();
+      if (input.sourceProductId) form.set('sourceProductId',input.sourceProductId);
       form.set('accountId', input.accountId);
       form.set('title', input.title);
       form.set('description', input.description);
@@ -599,7 +625,7 @@ export function createMockProductsApi(seed: ProductVM[] = [
         title: input.title,
         description: input.description,
         categoryCode: input.categoryCode,
-        attributesJson: {},
+        attributesJson: input.publishMeta ? { publish: input.publishMeta } : {},
         configVersion: 1,
         priceMinor: input.priceMinor,
         status: 'draft',
@@ -619,7 +645,9 @@ export function createMockProductsApi(seed: ProductVM[] = [
         error.status = 409;
         throw error;
       }
-      Object.assign(product, patch, { configVersion: product.configVersion + 1, updatedAt: new Date().toISOString() });
+      const {publishMeta, ...fields} = patch;
+      if (publishMeta) product.attributesJson = { ...product.attributesJson, publish: publishMeta };
+      Object.assign(product, fields, { configVersion: product.configVersion + 1, updatedAt: new Date().toISOString() });
       return product;
     },
     async setAutoReplyEnabled(productId, input) {

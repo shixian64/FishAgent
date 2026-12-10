@@ -402,6 +402,19 @@ test('searches a product by name through the dedicated workspace tool', async ()
   assert.deepEqual((result.data as { items: unknown[] }).items[0], product);
 });
 
+test('does not expand a punctuation-only search miss into the whole catalog', async () => {
+  const calls: Array<string | undefined> = [];
+  const commands = orchestrator({ products: {
+    list: async (_adminId: string, query: { keyword?: string }) => {
+      calls.push(query.keyword);
+      return { items: [], page: 1, pageSize: 20, total: 0, totalPages: 1 };
+    },
+  } });
+  const result = await commands.executeModelTool('workspace_product_search', { query: '%' }, input);
+  assert.deepEqual(calls, ['%']);
+  assert.equal((result.data as {total: number}).total, 0);
+});
+
 test('falls back to normalized catalog matching when the product list rejects a title query', async () => {
   const product = { id: 'product-search-fallback', accountId: 'account-1', externalProductRef: '1082449333831', title: '视频下载及文案提取源码，包教包会', configVersion: 1 };
   const commands = orchestrator({ products: {

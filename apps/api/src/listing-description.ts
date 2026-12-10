@@ -23,7 +23,7 @@ export async function readListingDescription(store: Store, xianyu: Pick<XianyuMt
   if (!result.success) throw new ServiceError(result.accountInvalid ? 409 : 502, 'LISTING_READ_FAILED', result.accountInvalid ? '请先在账号管理完成登录或验证，再重新读取' : '无法读取闲鱼商品，请稍后重新核对');
   const item = object(object(result.response?.data).itemDO);
   if (id(item.itemId) !== itemId) throw fail('LISTING_ID_MISMATCH', '平台未返回匹配的原商品编号');
-  if (typeof item.desc !== 'string' || item.desc.length > 20000 || (!item.desc.trim() && item.richTextDesc)) throw fail('LISTING_TEXT_UNAVAILABLE', '无法确认完整的商品纯文本描述，请在闲鱼核对');
+  if (typeof item.desc !== 'string' || item.desc.length > 20000 || (item.richTextDesc && item.richTextDesc !== item.desc)) throw fail('LISTING_TEXT_UNAVAILABLE', '无法确认完整的商品纯文本描述，请在闲鱼核对');
   const account = await store.getAccount(adminId,p.accountId);
   const sellerId = id(object(object(result.response?.data).sellerDO).sellerId);
   const expectedSeller = [account?.platformUserId, account?.sellerRef].find(v => v && /^\d+$/.test(v));

@@ -449,6 +449,13 @@ export class MemoryStore implements Store {
       if (product.id === ref || product.externalProductRef === ref ||
           (Array.isArray(attrs?.externalProductRefs) && attrs.externalProductRefs.includes(ref))) return false;
     }
+    const rows=[...this.products.values()].filter(p=>p.accountId===accountId);
+    const known=rows.filter(p=>{
+      const refs=(p.attributes.xianyu as {externalProductRefs?:unknown}|undefined)?.externalProductRefs;
+      return p.id===ref || p.externalProductRef===ref || (Array.isArray(refs) && refs.includes(ref));
+    });
+    for(const {republishAttempt:op} of rows) if(op?.state==='pending' && !op.autoReplyEnabled &&
+      !known.some(p=>p.createdAt<op.startedAt)) return false;
     return true;
   }
   async listProducts(adminId: string, query: ProductListQuery): Promise<ProductListResult> {
@@ -464,23 +471,23 @@ export class MemoryStore implements Store {
       return true;
     });
     const sortBy = query.sortBy ?? 'xianyuOrder';
-    const sortOrder = query.sortOrder === 'desc' ? -1 : sortBy === 'xianyuOrder' ? 1 : -1;
+    const sortOrder = (query.sortOrder ?? (sortBy === 'xianyuOrder' ? 'asc' : 'desc')) === 'asc' ? 1 : -1;
     filtered.sort((left, right) => {
       if (sortBy === 'xianyuOrder') {
         if (left.xianyuListRank === undefined && right.xianyuListRank === undefined) return left.id.localeCompare(right.id);
         if (left.xianyuListRank === undefined) return 1;
         if (right.xianyuListRank === undefined) return -1;
-        return (left.xianyuListRank - right.xianyuListRank || left.id.localeCompare(right.id)) * sortOrder;
+        return (left.xianyuListRank - right.xianyuListRank) * sortOrder || left.id.localeCompare(right.id);
       }
       if (sortBy === 'updatedAt') {
-        if (!left.xianyuUpdatedAt && !right.xianyuUpdatedAt) return 0;
+        if (!left.xianyuUpdatedAt && !right.xianyuUpdatedAt) return left.id.localeCompare(right.id);
         if (!left.xianyuUpdatedAt) return 1;
         if (!right.xianyuUpdatedAt) return -1;
-        return (left.xianyuUpdatedAt < right.xianyuUpdatedAt ? -1 : left.xianyuUpdatedAt > right.xianyuUpdatedAt ? 1 : 0) * sortOrder;
+        return (left.xianyuUpdatedAt < right.xianyuUpdatedAt ? -1 : left.xianyuUpdatedAt > right.xianyuUpdatedAt ? 1 : 0) * sortOrder || left.id.localeCompare(right.id);
       }
       const leftValue = sortBy === 'title' ? left.title.toLowerCase() : sortBy === 'priceMinor' ? (left.priceMinor ?? 0) : left.createdAt;
       const rightValue = sortBy === 'title' ? right.title.toLowerCase() : sortBy === 'priceMinor' ? (right.priceMinor ?? 0) : right.createdAt;
-      return (leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0) * sortOrder;
+      return (leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0) * sortOrder || left.id.localeCompare(right.id);
     });
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
@@ -855,6 +862,35 @@ export class MemoryStore implements Store {
     }
     return deletedCount;
   }
+  async claimRepublish(key: import('./domain.js').RepublishKey, expectedVersion: number, attempt: import('./domain.js').RepublishAttempt) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return false;
+    const source = this.products.get(key.sourceId);
+    if (!source || source.accountId !== key.accountId || source.configVersion !== expectedVersion || source.republishAttempt) return false;
+    source.republishAttempt = {...attempt}; source.configVersion++; return true;
+  }
+  async releaseRepublish(key: import('./domain.js').RepublishKey, token: string) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return false;
+    const source = this.products.get(key.sourceId);
+    if (!source || source.accountId!==key.accountId || source.republishAttempt?.token!==token || source.republishAttempt.state!=='pending') return false;
+    delete source.republishAttempt; source.configVersion++; return true;
+  }
+  async finishRepublish(key: import('./domain.js').RepublishKey, token: string, itemId:string, attributes:Record<string,unknown>) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return;
+    const source = this.products.get(key.sourceId), op = source?.republishAttempt;
+    if (!source || source.accountId!==key.accountId || op?.token!==token || !op || source.externalProductRef===itemId) return;
+    const rows = [...this.products.values()].filter(p=>p.accountId===key.accountId);
+    const previous = rows.find(p=>p.externalProductRef===itemId);
+    if (op.state==='completed') return op.itemId===itemId && previous ? this.productDetail(previous) : undefined;
+    if (rows.some(p=>p.id!==source.id && p.republishAttempt?.itemId===itemId)) return;
+    const now = new Date().toISOString();
+    const p: ProductRecord = previous ?? { id:createId(), accountId:key.accountId, externalProductRef:itemId, title:op.title,
+      description:op.description, priceMinor:op.priceMinor, categoryCode:op.categoryCode, attributes, configVersion:0, status:'published',
+      source:'local', autoReplyEnabled:op.autoReplyEnabled, createdAt:now, updatedAt:now, skuCount:0,assetCount:0 };
+    if (p.listingDeleteState || p.status!=='published' || previous && Date.parse(previous.createdAt)<Date.parse(op.startedAt)) return;
+    p.autoReplyEnabled = op.autoReplyEnabled; p.configVersion++; p.updatedAt=now;
+    this.products.set(p.id,p); source.republishAttempt = {...op,state:'completed',itemId}; source.configVersion++;
+    return this.productDetail(p);
+  }
   async createProduct(input: { adminId: string; accountId: string; externalProductRef?: string; title: string; description?: string; categoryCode?: string; attributes?: Record<string, unknown>; defaultReplyTemplate?: string; knowledgeBase?: string; priceMinor?: number; status?: ProductStatus }): Promise<ProductRecord> {
     if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
     const duplicate = [...this.products.values()].find((product) => product.accountId === input.accountId && input.externalProductRef && product.externalProductRef === input.externalProductRef);
@@ -904,11 +940,13 @@ export class MemoryStore implements Store {
     const knownRefs = externalProductRefs(item);
     const candidates = [...products.values()].filter(p => p.accountId === accountId);
     const existing = candidates.find(p => p.externalProductRef === item.externalProductRef)
-      ?? candidates.find(p => p.externalProductRef && knownRefs.includes(p.externalProductRef))
+      ?? candidates.find(p => !p.listingDeleteState && p.externalProductRef && knownRefs.includes(p.externalProductRef))
       ?? candidates.find(p => {
+        if (p.listingDeleteState) return false;
         const attrs = p.attributes.xianyu as { externalProductRefs?: unknown } | undefined;
         return Array.isArray(attrs?.externalProductRefs) && attrs.externalProductRefs.some(ref => knownRefs.includes(ref));
       });
+    if (existing?.listingDeleteState) return { action: 'unchanged', product: existing };
     if (existing?.source === 'local' && existing.status === 'draft') return { action: 'skipped_local_draft', product: existing };
     const listing = projectListing(item, existing);
     const changed = !existing || listingChanged(existing, listing);
@@ -928,6 +966,23 @@ export class MemoryStore implements Store {
       if (product.accountId === accountId && product.source === 'xianyu') product.xianyuListRank = undefined;
     }
   }
+  withListingDeleteLock<T>(productId: string, work: () => Promise<T>): Promise<T> {
+    return this.withOutboundConversationLock('listing-delete', productId, work);
+  }
+  async transitionListingDelete(input: import('./domain.js').ListingDeleteTransition): Promise<boolean> {
+    if (!await this.hasAccountScope(input.adminId, input.accountId)) return false;
+    const p = this.products.get(input.productId);
+    if (!p || p.accountId !== input.accountId || p.externalProductRef !== input.itemId || p.status !== 'published') return false;
+    const { change } = input;
+    if (change.to === 'pending' ? p.listingDeleteState || p.configVersion !== change.version : p.listingDeleteState !== 'pending') return false;
+    if (change.to === 'pending' && change.description !== undefined) p.description = change.description;
+    p.listingDeleteState = change.to === 'rejected' ? undefined : change.to;
+    if (change.to === 'deleted') p.status = 'archived';
+    p.configVersion++;
+    p.updatedAt = new Date().toISOString();
+    return true;
+  }
+
   async updateProduct(input: { adminId: string; productId: string; expectedConfigVersion: number; patch: ProductPatch }): Promise<ProductRecord | undefined> {
     const product = this.products.get(input.productId);
     if (!product) return undefined;
@@ -937,6 +992,7 @@ export class MemoryStore implements Store {
     if (input.patch.title !== undefined) product.title = input.patch.title;
     if (input.patch.description !== undefined) product.description = input.patch.description ?? undefined;
     if (input.patch.categoryCode !== undefined) product.categoryCode = input.patch.categoryCode ?? undefined;
+    if (input.patch.publishMeta !== undefined) product.attributes = { ...product.attributes, publish: input.patch.publishMeta };
     if (input.patch.attributes !== undefined) product.attributes = { ...input.patch.attributes };
     if (input.patch.defaultReplyTemplate !== undefined) product.defaultReplyTemplate = input.patch.defaultReplyTemplate ?? undefined;
     if (input.patch.knowledgeBase !== undefined) product.knowledgeBase = input.patch.knowledgeBase ?? undefined;
@@ -1225,6 +1281,13 @@ export class MemoryStore implements Store {
     });
   }
 
+  private conversationForDisplay(conversation: ConversationRecord): ConversationRecord {
+    const title = conversation.itemTitle?.trim();
+    if (title || !conversation.itemRef) return { ...conversation, itemTitle: title || undefined };
+    const product = [...this.products.values()].find(p => p.accountId === conversation.accountId && p.externalProductRef === conversation.itemRef);
+    return { ...conversation, itemTitle: product?.title.trim() || undefined };
+  }
+
   async listConversations(adminId: string, query: ConversationListQuery): Promise<ConversationListResult> {
     const scoped = new Set((await this.listScopes(adminId)).map((scope) => scope.accountId));
     if (query.accountId && !scoped.has(query.accountId)) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
@@ -1237,7 +1300,7 @@ export class MemoryStore implements Store {
     const page = candidates.slice(0, limit);
     const hasMore = candidates.length > page.length;
     const nextCursor = hasMore ? encodeConversationCursor({ updatedAt: conversationSortKey(page[page.length - 1]!), id: page[page.length - 1]!.id }) : undefined;
-    return { items: page.map((item) => ({ ...item })), nextCursor, hasMore };
+    return { items: page.map(item => this.conversationForDisplay(item)), nextCursor, hasMore };
   }
   async listAutoReplyConversations(adminId: string, query: AutoReplyConversationListQuery): Promise<AutoReplyConversationListResult> {
     const scopedAccountIds = new Set((await this.listScopes(adminId)).map((scope) => scope.accountId));
@@ -1253,7 +1316,7 @@ export class MemoryStore implements Store {
   async getConversation(adminId: string, conversationId: string): Promise<ConversationRecord | undefined> {
     const conversation = this.conversations.get(conversationId);
     if (!conversation || !(await this.hasAccountScope(adminId, conversation.accountId))) return undefined;
-    return { ...conversation };
+    return this.conversationForDisplay(conversation);
   }
 
   async markConversationRead(adminId: string, conversationId: string): Promise<ConversationRecord | undefined> {
@@ -1261,7 +1324,7 @@ export class MemoryStore implements Store {
     if (!conversation || !(await this.hasAccountScope(adminId, conversation.accountId))) return undefined;
     conversation.unreadCount = 0;
     conversation.version += 1;
-    return { ...conversation };
+    return this.conversationForDisplay(conversation);
   }
 
   async findConversationByExternalRef(adminId: string, accountId: string, externalConversationRef: string): Promise<ConversationRecord | undefined> {
