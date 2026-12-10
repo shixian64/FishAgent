@@ -75,3 +75,5 @@ FishAgent 采用 AGPL-3.0-only 发布。详见 [许可证](LICENSE) 和 [第三�
 - 显示「删除结果待核对」时，先到闲鱼检查旧链接。网络超时、进程中断或结果不明时会保留占用状态；不要重发删除请求，也不要仅凭列表缺项认定已删除。点击「核对原商品是否仍在售」可用同一卖家的在线详情解除占用；只有已在官方卖家端人工核实永久删除时才可选择人工归档。两者均不会再次向闲鱼提交删除请求。
 - 升级先应用新增迁移 `084_listing_delete_state.sql`。回滚应用时保留该列和旧记录，旧版本不识别删除状态，应暂停旧版商品同步直至升级恢复。本地备份不能恢复平台已删除的链接。
 - 隔离回归：配置专用 `INVITE_TEST_DATABASE_URL`（需要创建临时测试库的权限），运行 `node --import tsx --test apps/api/scripts/listing-delete.test.mjs` 和 `node --import tsx apps/web/scripts/e2e-listing-republish.mjs`。后者使用本机 Chrome，可通过 `CHROME_PATH` 指定路径。两者均替换闲鱼写接口，不使用真实卖家账号。
+
+闲管家渠道能否保留原链接修改、如何离线核对授权店铺和商品编号，见[闲管家接入与商品写回分析](docs/xgj-product-management.md)。
