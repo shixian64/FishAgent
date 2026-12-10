@@ -23,6 +23,8 @@ try {
   const a=await f.actor('listing@example.test'), ac=await f.runtime.store.createAccount({adminId:a.id,platform:'xianyu',sellerRef:'12345'});
   await f.runtime.store.updateAccount(a.id,ac.id,{status:'connected'});
   const old=await f.runtime.store.createProduct({adminId:a.id,accountId:ac.id,status:'published',externalProductRef:'11123',title:'测试旧品',description:'旧描述',priceMinor:990});
+  // A personal listing must remain silent after a delete-and-republish cycle.
+  await f.runtime.store.updateProduct({adminId:a.id, productId:old.id, expectedConfigVersion:old.configVersion, patch:{autoReplyEnabled:false}});
   const x=f.runtime.xianyu; let writes=0,publishes=0;
   x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'11123',desc:'完整旧文'},sellerDO:{sellerId:'12345'}}}});
   x.uploadChatImage=async()=>({success:true,url:'https://fixture.invalid/example.png'});
@@ -64,6 +66,7 @@ try {
   await run('(()=>{const e=document.querySelector("input[type=file]");const dt=new DataTransfer();dt.items.add(new File(["fixture"],"photo.png",{type:"image/png"}));e.files=dt.files;e.dispatchEvent(new Event("change",{bubbles:true}));})()');
   await click('发布到闲鱼');await click('确认发布');
   const active=await until(async()=>{const p=await f.runtime.store.listProducts(a.id,{accountId:ac.id,status:'published'});return p.items.find(i=>i.externalProductRef==='22234')},'new item persisted');
+  assert.equal(active.autoReplyEnabled,false,'republishing must preserve a disabled reply switch');
   assert.equal(active.description,'新版描述');assert.equal((await f.runtime.store.getProduct(a.id,old.id)).status,'archived');
   assert.equal(writes,1);assert.equal(publishes,1);console.log('PASS Chrome -> API -> PostgreSQL: confirm/cancel, delete, reload, clone, edit, publish new ID (platform fixture)');
 } finally {
