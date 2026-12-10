@@ -17,6 +17,7 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
   const [text,setText] = useState('');
   const [remote,setRemote] = useState<Remote|null>(null);
   const [busy,setBusy] = useState(true);
+  const [previewPermit,setPreviewPermit] = useState<{revision:number;value:string}|null>(null);
   const [xgjEnabled,setXgjEnabled] = useState(false);
   const [ready,setReady] = useState(false);
   const [notice,setNotice] = useState('');
@@ -49,7 +50,7 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
   },[api,product.id,itemId,retry]);
   async function action(fn:()=>Promise<void>) {
     if (busy) return;
-    setBusy(true); setError(''); setNotice('');
+    setBusy(true); setError(''); setNotice(''); setPreviewPermit(null);
     try { await fn(); } catch(e) {setError(errorMessage(e));}
     finally {setBusy(false);}
   }
@@ -75,13 +76,13 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
   return <div className="products-detail-backdrop"><aside className="products-detail-panel" role="dialog" aria-modal="true" aria-label="编辑闲鱼描述">
     <header><div><p className="eyebrow">原商品 · {itemId}</p><h2>编辑闲鱼描述</h2><p>{product.title}</p></div>
     <button className="btn ghost" disabled={busy} onClick={()=>{if(!dirty || window.confirm('尚有未保存的修改，确定放弃？')) onClose();}}>关闭</button></header>
-    <div className="products-detail-body"><p>保存草稿只写入 FishAgent。本页不直接提交到闲鱼。可在闲鱼编辑页手动保存，也可将已核对的草稿交给管理员使用闲管家工具修改原商品描述。</p>
+    <div className="products-detail-body"><p>保存草稿只写入 FishAgent。只有管理员单独开通此商品的管家写入，且核对通过后，才可确认写回原描述。未开通时可使用闲鱼原生页面或导出草稿。</p>
     <details><summary>导出草稿的两种用法</summary><p><a download href="/downloads/fishagent-listing-helper.zip">下载 Chrome / Edge 助手</a>，解压后在浏览器扩展管理页加载该目录。导出文案文件，在闲鱼原商品编辑页点选描述框，再通过助手选择文件填写。若页面不支持，请使用复制方式。已开通闲管家的管理员也可用 edit_listing.py 的 --listing-draft 参数预览同一份文件；这不会自动提交。文件包含原文和修改稿，请勿公开分享。</p></details>
     <section><h3>线上描述（最近一次读取）</h3><p style={{whiteSpace:'pre-wrap'}}>{remote ? remote.description || '（空描述）' : busy ? '读取中…' : '尚未取得线上原文'}</p>
     {remote && <small>核对时间：{new Date(remote.checkedAt).toLocaleString()}</small>}</section>
     {comparison === 'conflict' && <section role="alert"><strong>线上描述已变化，不能用旧版本直接覆盖。</strong><details><summary>查看草稿的原始基线</summary><p style={{whiteSpace:'pre-wrap'}}>{base}</p></details>
     <button type="button" className="btn ghost" disabled={busy} onClick={()=>{if(remote && window.confirm('保留编辑区的文案，以当前线上描述作为新基线？')) {setBase(remote.description);setNotice('已采用新基线，请对照后保存草稿。');}}}>保留我的文案，采用线上新基线</button></section>}
-    <label>修改稿<textarea aria-label="修改稿" rows={9} style={{width:'100%'}} disabled={busy || base===null} value={text} maxLength={20000} onChange={e=>{setText(e.target.value);setNotice('');}}/></label>
+    <label>修改稿<textarea aria-label="修改稿" rows={9} style={{width:'100%'}} disabled={busy || base===null} value={text} maxLength={20000} onChange={e=>{setText(e.target.value);setPreviewPermit(null);setNotice('');}}/></label>
     <div className="products-toolbar-actions"><button className="btn primary" disabled={!ready || busy || base===null || !text.trim() || !dirty} onClick={()=>void action(async()=>{
       const draft=await api.save(product.id,itemId,{base:base!,text,revision:saved?.revision ?? 0}); setSaved(draft); setNotice('草稿已保存到 FishAgent，尚未推送。');
     })}>保存草稿</button>
@@ -90,10 +91,20 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
     {xgjEnabled && api.previewXgj && <button className="btn ghost" disabled={busy || dirty || !saved} onClick={()=>void action(async()=>{
       const result=await api.previewXgj!(product.id,itemId,saved!.revision);
       if(result.itemId!==itemId || result.revision!==saved!.revision) throw Error('草稿已变化，请重新打开');
+      if (result.state==='matched' && result.permit) setPreviewPermit({revision:result.revision,value:result.permit});
       setNotice(({matched:'原商品与管家描述都匹配草稿基线，可以准备提交；本次仅核对，未写入。',
         unchanged:'管家文案已一致；请在闲鱼原商品确认是否生效。',conflict:'管家文案与草稿基线不同，请核对后再改。',
         unverified:'管家无法确认商品映射或编辑条件，请检查授权和商品状态。'})[result.state]);
     })}>核对闲管家原商品（只读）</button>}
+    {previewPermit && api.applyXgj && saved && previewPermit.revision===saved.revision && !dirty &&
+      <button className="btn primary" disabled={busy} onClick={()=>{
+        if(window.confirm('将已保存的描述写回闲鱼原商品 '+itemId+'？不会删除重发。请确认上方原文和修改稿。'))
+          void action(async()=>{
+            const result=await api.applyXgj!(product.id,itemId,saved.revision,previewPermit.value);
+            if(result.state!=='accepted_pending' || result.itemId!==itemId) throw Error('回执不明，请核对原商品，不要重复提交');
+            setNotice('管家已受理，闲鱼尚待核对。请稍后点「重新读取并核对」，不要重复提交。');
+          });
+      }}>确认写回原商品描述</button>}
     <a href={'https://www.goofish.com/item?id='+encodeURIComponent(itemId)} target="_blank" rel="noreferrer">打开闲鱼原商品 ↗</a>
     <button className="btn ghost" disabled={busy} onClick={()=>{
       if(!ready){setBusy(true);setError('');setRetry(i=>i+1);return;}

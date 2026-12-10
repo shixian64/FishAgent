@@ -9,6 +9,8 @@ from unittest.mock import Mock, patch
 
 from edit_listing import main as edit_main, Guard, listing_draft, check_draft_base, desired_values, payload, setup, snapshot, submit, ticket, verify
 from read_mapping import main as read_main
+from web_apply import apply as web_apply
+from web_preview import preview as web_preview
 from xgj_transport import EDIT, SHOPS
 
 
@@ -61,6 +63,28 @@ class Listing(unittest.TestCase):
                 plan["old"]["content"] += "!"
                 self.assertEqual(edit_main(args), 2)
                 self.assertIn("baseline", out.getvalue())
+
+    def test_web_ticket_to_durable_claim_and_one_platform_write(self):
+        export = {"format": "fishagent-listing-description-v1", "itemId": self.ids[2],
+                  "base": self.listing["content"], "text": "new description"}
+        request = dict(zip(("authorizeId", "productId", "itemId"), self.ids))
+        request.update({"appId": self.app, "secret": "fixture", "draft": export, "issueTicket": True})
+        def fetch(*args):
+            return snapshot(*args, self.reader, self.clock)
+        def send(*args, **kw):
+            return submit(*args, self.reader, self.writer, self.clock, **kw)
+        with patch("web_preview.time.time", self.clock):
+            request["ticket"] = web_preview(request, fetch)["ticket"]
+        request["draft"] = {**export, "text": "another description"}
+        with self.assertRaises(Guard):
+            web_apply(request, self.db, send)
+        self.writer.assert_not_called()
+        request["draft"] = export
+        self.assertEqual(web_apply(request, self.db, send)["state"], "accepted_pending")
+        with self.assertRaises(Guard):
+            web_apply(request, self.db, send)
+        self.writer.assert_called_once_with(EDIT, {"product_id": int(self.ids[1]),
+            "publish_shop": [{"user_name": "shop1", "content": "new description"}]}, self.app, "fixture")
 
     def test_products_export_binds_item_and_exact_old_description(self):
         export = {"format": "fishagent-listing-description-v1", "itemId": self.ids[2],

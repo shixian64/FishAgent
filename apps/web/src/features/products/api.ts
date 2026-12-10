@@ -10,7 +10,8 @@ export interface ProductsApiTransport {
 export interface ListingDescriptionDraft { base: string; text: string; revision: number }
 export interface ListingDescriptionApi {
   load(id: string): Promise<{itemId: string; draft: ListingDescriptionDraft | null; xgjPreviewEnabled?: boolean}>;
-  previewXgj?(id:string,itemId:string,revision:number):Promise<{state:"matched"|"unchanged"|"conflict"|"unverified";itemId:string;revision:number}>;
+  applyXgj?(id:string,confirmItemId:string,revision:number,permit:string):Promise<{state:'accepted_pending';itemId:string}>;
+  previewXgj?(id:string,itemId:string,revision:number):Promise<{state:"matched"|"unchanged"|"conflict"|"unverified";itemId:string;revision:number;permit?:string}>;
   read(id: string): Promise<{itemId: string; description: string; sellerVerified: boolean; checkedAt: string}>;
   save(id: string, itemId: string, draft: ListingDescriptionDraft): Promise<ListingDescriptionDraft>;
 }
@@ -437,6 +438,7 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
     },
     listingDescription: {
       async load(id) { return unwrapEnvelope(await transport.get<ApiEnvelope<{itemId:string;draft:ListingDescriptionDraft|null}>>(listingPath(id))); },
+      applyXgj: (id,confirmItemId,revision,permit) => listingPost(listingPath(id) + '/xgj-apply',{confirmItemId,revision,permit}),
       previewXgj: (id,itemId,revision) => listingPost(listingPath(id) + '/xgj-preview',{itemId,revision}),
       read: id => listingPost(listingPath(id) + '/read'),
       save: (id,itemId,draft) => listingPost(listingPath(id), {itemId,...draft}),

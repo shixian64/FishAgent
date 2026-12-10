@@ -1,4 +1,4 @@
-import { previewBinding, previewXgjDraft } from './xgj-description-preview.js';
+import { applyXgjDraft, writeEnabled, previewBinding, previewXgjDraft } from './xgj-description-preview.js';
 import { deleteListing, previewDeleteListing, reconcileDeleteListing } from './listing-delete.js';
 import { listingDescriptionProduct, readListingDescription, saveDescriptionDraft } from './listing-description.js';
 import { isRoutineAudit } from './record-retention-policy.js';
@@ -75,7 +75,7 @@ import { XianyuPasswordHttp } from './xianyu-password-http.js';
 import {OfficialPasswordDeviceFactory} from './password-device-sdk.js';
 
 export interface AppRuntime {
-  xgjPreview: { binding: typeof previewBinding; check: typeof previewXgjDraft };
+  xgjPreview: { binding: typeof previewBinding; check: typeof previewXgjDraft; apply: typeof applyXgjDraft };
   config: AppConfig;
   store: Store;
   auth: AuthService;
@@ -574,7 +574,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
 
   const server = createServer((request, response) => { void handleRequest(runtime, request, response); });
   const runtime: AppRuntime = {
-    xgjPreview: {binding:previewBinding,check:previewXgjDraft},
+    xgjPreview: {binding:previewBinding,check:previewXgjDraft,apply:applyXgjDraft},
     config, store, auth, invites, accounts, coupons, orders, orderDelivery, products, productPublisher, productKnowledgeBase, productAutomation, productAutomationTrigger, productAutomationWorker, paymentEventWorker, productSync, credentials, apiKeyCredentials, openaiSettings, modelProviderRuntime, dashboard, messages, autoReply, autoReplyRepair, autoReplyAgentSettings, autoReplyActivity, redisRealtime, verificationRecoveryBridge, imOwnerServer, workspace, piSkills, workspaceCommands, workspaceRuntime, qrLogin, xianyu, xianyuItemDetail, objectStorage, xianyuIm,
     server, verification, verificationRealtime, verificationBrowser, passwordLogin, passwordRelogin,
     async listen() {
@@ -1655,7 +1655,7 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     return mutation(runtime, ctx, authContext, undefined, async () => success(ctx, await (deleteMatch[2] === 'preview' ? previewDeleteListing : deleteMatch[2] === 'reconcile' ? reconcileDeleteListing : deleteListing)(runtime.store, runtime.xianyu,
       { adminId, productId: decodeURIComponent(deleteMatch[1]), body: ctx.body, requestId: ctx.requestId, traceId: ctx.traceId })));
   }
-  const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read|xgj-preview))?$/);
+  const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read|xgj-preview|xgj-apply))?$/);
   if (descriptionMatch && (ctx.method === 'GET' && !descriptionMatch[2] || ctx.method === 'POST')) {
     response.setHeader('Cache-Control','private, no-store');
     const adminId = authContext.admin.id;
@@ -1663,6 +1663,20 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     const scope = {adminId, role:authContext.admin.role, accountId:p.accountId, itemId:p.externalProductRef};
     if (ctx.method === 'GET') return success(ctx, { itemId: p.externalProductRef, draft: await runtime.store.getDescriptionDraft(adminId,p.id,p.externalProductRef) ?? null,
       xgjPreviewEnabled: !p.listingDeleteState && Boolean(await runtime.xgjPreview.binding(scope)) });
+    if (descriptionMatch[2] === 'xgj-apply') return mutation(runtime,ctx,authContext,p.accountId,() =>
+      runtime.store.withListingDeleteLock(p.id,async()=>{
+        const current=await listingDescriptionProduct(runtime.store,adminId,p.id);
+        const binding=await runtime.xgjPreview.binding(scope);
+        if(current.accountId!==scope.accountId || current.externalProductRef!==scope.itemId || current.listingDeleteState ||
+          !binding || !writeEnabled(binding,scope)) throw new ServiceError(409,'XGJ_WRITE_DISABLED','未启用此商品的管家写入');
+        const draft=await runtime.store.getDescriptionDraft(adminId,p.id,scope.itemId);
+        if(!draft || draft.revision!==ctx.body.revision || ctx.body.confirmItemId!==scope.itemId)
+          throw new ServiceError(409,'XGJ_STALE_PREVIEW','请确认原商品编号与已保存的草稿版本');
+        const live=await readListingDescription(runtime.store,runtime.xianyu,adminId,current);
+        if(!live.sellerVerified || live.description!==draft.base)
+          throw new ServiceError(409,'XGJ_BASE_CONFLICT','原商品身份或旧描述不一致，未提交');
+        return success(ctx,await runtime.xgjPreview.apply(binding,scope,draft,ctx.body.permit));
+      }));
     if (descriptionMatch[2] === 'xgj-preview') return mutation(runtime, ctx, authContext, p.accountId, async () => {
       const binding = await runtime.xgjPreview.binding(scope);
       if (!binding || p.listingDeleteState) throw new ServiceError(409,'XGJ_NOT_ENABLED','未启用此商品的闲管家预览');
@@ -1679,7 +1693,7 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     });
     return mutation(runtime, ctx, authContext, p.accountId, async () => success(ctx, descriptionMatch[2]
       ? await readListingDescription(runtime.store, runtime.xianyu, adminId, p)
-      : await saveDescriptionDraft(runtime.store, adminId, p, ctx.body)));
+      : await runtime.store.withListingDeleteLock(p.id,()=>saveDescriptionDraft(runtime.store, adminId, p, ctx.body))));
   }
   const productDetailMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/(?:xianyu-detail|detail)(?:\/refresh)?$/);
   if (productDetailMatch && (ctx.method === 'GET' || ctx.method === 'POST')) {

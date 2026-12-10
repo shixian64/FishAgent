@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixture } from './invite-registration/test-support.mjs';
-import { bindListing, previewXgjDraft } from '../src/xgj-description-preview.ts';
+import { applyXgjDraft, bindListing, previewXgjDraft } from '../src/xgj-description-preview.ts';
 
 test('bound description preview uses scoped, persisted draft; browser cannot redirect provider reads',async t=>{
   const f=await fixture(); t.after(()=>f.close());
@@ -37,6 +37,31 @@ test('bound description preview uses scoped, persisted draft; browser cannot red
   desc='original';sellerId='9';assert.equal((await request('/xgj-preview',body)).status,409);
   assert.equal(calls,1);
   sellerId='82';
+  const applyBody={revision:1,confirmItemId:itemId,permit:'invalid'};
+  assert.equal((await request('/xgj-apply',applyBody)).body.error.code,'XGJ_WRITE_DISABLED');
+  const previous=process.env.XGJ_WEB_WRITE;
+  process.env.XGJ_WEB_WRITE='1';
+  t.after(()=>{if(previous===undefined) delete process.env.XGJ_WEB_WRITE; else process.env.XGJ_WEB_WRITE=previous;});
+  config.writeItems=[itemId];
+  let writes=0;
+  const token='1234567890.'+'c'.repeat(64);
+  f.runtime.xgjPreview.check=(b,s,d)=>previewXgjDraft(b,s,d,async input=>{
+    assert.equal(input.issueTicket,true);
+    return {state:'matched',ticket:token,productId,itemId};
+  });
+  f.runtime.xgjPreview.apply=(b,s,d,permit)=>applyXgjDraft(b,s,d,permit,async (input,isWrite)=>{
+    assert.equal(isWrite,true);assert.equal(input.ticket,token);assert.equal(input.productId,productId);
+    assert.equal(input.draft.text,'saved new text');writes++;
+    return {state:'accepted_pending',productId,itemId};
+  });
+  assert.equal((await request('/xgj-apply',applyBody)).status,409);
+  applyBody.permit=(await request('/xgj-preview',body)).body.data.permit;
+  assert.equal((await request('/xgj-apply',{...applyBody,confirmItemId:'2'})).status,409);
+  assert.equal((await request('/xgj-apply',applyBody,other)).status,404);
+  desc='drift'; assert.equal((await request('/xgj-apply',applyBody)).status,409);
+  desc='original';assert.equal(writes,0);
+  assert.deepEqual((await request('/xgj-apply',{...applyBody,text:'ignored'})).body.data,{state:'accepted_pending',itemId});
+  assert.equal(writes,1);
   f.runtime.xgjPreview.check=async ()=>{
     const edited=await request('',{itemId,base:desc,text:'later edit',revision:1});
     assert.equal(edited.status,200);

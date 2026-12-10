@@ -1,5 +1,6 @@
 """Internal stdin/stdout adapter. No journal, write endpoint or caller-controlled action."""
 import json
+import time
 import sys
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from pathlib import Path
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from edit_listing import Guard, check_draft_base, listing_draft, payload, snapshot
+from edit_listing import Guard, check_draft_base, listing_draft, payload, snapshot, ticket
 
 
 def preview(request, fetch=snapshot):
@@ -16,7 +17,10 @@ def preview(request, fetch=snapshot):
     plan = fetch(ids, changes, request["appId"], request["secret"])
     check_draft_base(plan, base)
     payload(plan)  # decline no-op before reporting eligibility
-    return {"state": "matched", "productId": ids[1], "itemId": ids[2]}
+    result = {"state": "matched", "productId": ids[1], "itemId": ids[2]}
+    if request.get("issueTicket") is True:
+        result["ticket"] = ticket(plan, int(time.time()))
+    return result
 
 
 def main():
