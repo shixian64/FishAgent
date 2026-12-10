@@ -1,10 +1,13 @@
+import io
+import json
 import sqlite3
+from contextlib import redirect_stdout, redirect_stderr
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from edit_listing import Guard, desired_values, payload, setup, snapshot, submit, ticket, verify
+from edit_listing import main as edit_main, Guard, listing_draft, check_draft_base, desired_values, payload, setup, snapshot, submit, ticket, verify
 from read_mapping import main as read_main
 from xgj_transport import EDIT, SHOPS
 
@@ -40,6 +43,42 @@ class Listing(unittest.TestCase):
 
     def verify(self, token, confirmed):
         return verify(self.db, token, self.app, "fixture", confirmed, self.reader, self.clock)
+
+    def test_cli_previews_a_downloaded_utf8_draft_and_refuses_drift(self):
+        self.changes = {"content": "new text"}
+        plan = self.preview()
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as home:
+            file = Path(home) / "download.json"
+            file.write_text(json.dumps({"format": "fishagent-listing-description-v1", "itemId": self.ids[2],
+                                       "text": "new text", "base": "old text"}), encoding="utf-8")
+            args = ["preview", "--authorize-id", self.ids[0], "--product-id", self.ids[1],
+                    "--item-id", self.ids[2], "--listing-draft", str(file)]
+            with patch.dict("os.environ", {"XGJ_APP_ID": "42", "XGJ_APP_SECRET": "fixture"}), patch(
+                    "edit_listing.snapshot", return_value=plan), redirect_stdout(out), redirect_stderr(out):
+                self.assertEqual(edit_main(args), 0)
+                self.assertIn("ticket:", out.getvalue())
+                plan["old"]["content"] += "!"
+                self.assertEqual(edit_main(args), 2)
+                self.assertIn("baseline", out.getvalue())
+
+    def test_products_export_binds_item_and_exact_old_description(self):
+        export = {"format": "fishagent-listing-description-v1", "itemId": self.ids[2],
+                  "base": self.listing["content"], "text": "new text"}
+        self.changes, base = listing_draft(export, self.ids[2])
+        plan = self.preview()
+        check_draft_base(plan, base)
+        token = ticket(plan, self.now)
+        for raw in ({**export, "price": 2}, {**export, "itemId": self.ids[1]}, {**export, "base": None}):
+            with self.assertRaises(Guard):
+                listing_draft(raw, self.ids[2])
+        args = (self.db, self.ids, self.changes, self.app, "fixture", token, self.reader, self.writer, self.clock)
+        with self.assertRaisesRegex(Guard, "baseline"):
+            submit(*args, draft_base=base + " ")
+        self.writer.assert_not_called()
+        submit(*args, draft_base=base)
+        self.writer.assert_called_once_with(EDIT, {"product_id": int(self.ids[1]),
+            "publish_shop": [{"user_name": "shop1", "content": "new text"}]}, self.app, "fixture")
 
     def test_single_partial_post_and_separate_confirmation(self):
         plan = self.preview()

@@ -43,6 +43,24 @@ def desired_values(changes):
     return changes
 
 
+def listing_draft(raw, item_id):
+    """Parse the existing /products download. A local file is not an authorization."""
+    if (not isinstance(raw, dict) or set(raw) != {"format", "itemId", "base", "text"}
+            or raw["format"] != "fishagent-listing-description-v1"
+            or not positive_id(item_id) or raw["itemId"] != str(item_id)):
+        raise Guard("invalid description draft or wrong original item ID")
+    base = raw["base"]
+    if not isinstance(base, str) or len(base) > 20000 or "\0" in base:
+        raise Guard("invalid draft baseline")
+    return desired_values({"content": raw["text"]}), base
+
+
+def check_draft_base(plan, expected):
+    # Deliberately exact: if the two channels render different text, require manual review.
+    if expected is not None and plan["old"].get("content") != expected:
+        raise Guard("provider description differs from the exported draft baseline; no edit sent")
+
+
 def snapshot(ids, changes, app, secret, reader=read_api, clock=time.time):
     aid, pid, iid = ids
     if not all(positive_id(v) for v in ids):
@@ -107,7 +125,7 @@ def setup(db):
         WHERE state != 'seller_confirmed'""")
 
 
-def submit(db, ids, changes, app, secret, token, reader=read_api, writer=_post, clock=time.time):
+def submit(db, ids, changes, app, secret, token, reader=read_api, writer=_post, clock=time.time, *, draft_base=None):
     if not re.fullmatch(r"[0-9]{1,12}\.[0-9a-f]{64}", token):
         raise Guard("invalid preview ticket")
     stamp = int(token.split(".")[0])
@@ -120,6 +138,7 @@ def submit(db, ids, changes, app, secret, token, reader=read_api, writer=_post, 
         if not 0 <= int(clock()) - stamp <= TTL:
             raise Guard("preview expired")
         plan = snapshot(ids, desired_values(changes), app, secret, reader, clock)
+        check_draft_base(plan, draft_base)
         body = payload(plan)
         if not secrets.compare_digest(ticket(plan, stamp), token) or not 0 <= int(clock()) - stamp <= TTL:
             raise Guard("preview changed or expired: preview again")
@@ -160,8 +179,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("preview", "apply"):
         p = commands.add_parser(action)
-        for flag in ("authorize-id", "product-id", "item-id", "changes"):
+        for flag in ("authorize-id", "product-id", "item-id"):
             p.add_argument("--" + flag, required=True)
+        files = p.add_mutually_exclusive_group(required=True)
+        files.add_argument("--changes", help="JSON with title, content and/or price")
+        files.add_argument("--listing-draft", help="original JSON file exported by the FishAgent description editor")
         if action == "apply":
             p.add_argument("--ticket", required=True)
     p = commands.add_parser("verify")
@@ -182,9 +204,11 @@ def main(argv=None):
                 print(verify(db, a.ticket, app, secret, a.seller_confirmed_item_id))
         else:
             ids = (a.authorize_id, a.product_id, a.item_id)
-            changes = desired_values(read(a.changes))
+            changes, base = (listing_draft(read(a.listing_draft), a.item_id) if a.listing_draft
+                             else (desired_values(read(a.changes)), None))
             if a.action == "preview":
                 plan = snapshot(ids, changes, app, secret)
+                check_draft_base(plan, base)
                 payload(plan)
                 view = {"authorize_id": ids[0], "product_id": ids[1], "item_id": ids[2],
                         "before": plan["old"], "after": changes}
@@ -193,7 +217,7 @@ def main(argv=None):
                 print("ticket:", ticket(plan, int(time.time())))
             else:
                 with closing(journal()) as db:
-                    print(submit(db, ids, changes, app, secret, a.ticket))
+                    print(submit(db, ids, changes, app, secret, a.ticket, draft_base=base))
     except Guard as exc:
         print(str(exc), file=sys.stderr)
         return 2

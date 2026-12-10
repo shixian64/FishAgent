@@ -67,15 +67,15 @@ export function ListingDescriptionEditor({product,api,onClose}:{product:ProductV
     } else {
       const url = URL.createObjectURL(new Blob([JSON.stringify({format:'fishagent-listing-description-v1',itemId,base:saved.base,text:saved.text})],{type:'application/json'}));
       const a=document.createElement('a'); a.href=url; a.download='listing-description-'+itemId+'.json'; a.click(); window.setTimeout(()=>URL.revokeObjectURL(url),30000);
-      setNotice('已导出辅助填写文件；在原商品编辑页点选描述框，用浏览器助手导入文件。仍须在闲鱼确认保存。');
+      setNotice('草稿已导出，未提交。可用浏览器助手填写原商品编辑页，或用闲管家工具预览后提交。');
     }
   }
   const comparison = base !== null && remote ? compareDescription(base,text,remote.description) : null;
   return <div className="products-detail-backdrop"><aside className="products-detail-panel" role="dialog" aria-modal="true" aria-label="编辑闲鱼描述">
     <header><div><p className="eyebrow">原商品 · {itemId}</p><h2>编辑闲鱼描述</h2><p>{product.title}</p></div>
     <button className="btn ghost" disabled={busy} onClick={()=>{if(!dirty || window.confirm('尚有未保存的修改，确定放弃？')) onClose();}}>关闭</button></header>
-    <div className="products-detail-body"><p>保存草稿只写入 FishAgent。当前使用闲鱼原生页面确认修改，不会发布新商品，也不会修改价格或图片。</p>
-    <details><summary>桌面辅助填写（可选）</summary><p><a download href="/downloads/fishagent-listing-helper.zip">下载 Chrome / Edge 助手</a>，解压后在浏览器扩展管理页加载该目录。导出文案文件，在闲鱼原商品编辑页点选描述框，再通过助手选择文件填写。若页面不支持，请使用复制方式。不要把含原文和修改稿的 JSON 发给他人。</p></details>
+    <div className="products-detail-body"><p>保存草稿只写入 FishAgent。本页不直接提交到闲鱼。可在闲鱼编辑页手动保存，也可将已核对的草稿交给管理员使用闲管家工具修改原商品描述。</p>
+    <details><summary>导出草稿的两种用法</summary><p><a download href="/downloads/fishagent-listing-helper.zip">下载 Chrome / Edge 助手</a>，解压后在浏览器扩展管理页加载该目录。导出文案文件，在闲鱼原商品编辑页点选描述框，再通过助手选择文件填写。若页面不支持，请使用复制方式。已开通闲管家的管理员也可用 edit_listing.py 的 --listing-draft 参数预览同一份文件；这不会自动提交。文件包含原文和修改稿，请勿公开分享。</p></details>
     <section><h3>线上描述（最近一次读取）</h3><p style={{whiteSpace:'pre-wrap'}}>{remote ? remote.description || '（空描述）' : busy ? '读取中…' : '尚未取得线上原文'}</p>
     {remote && <small>核对时间：{new Date(remote.checkedAt).toLocaleString()}</small>}</section>
     {comparison === 'conflict' && <section role="alert"><strong>线上描述已变化，不能用旧版本直接覆盖。</strong><details><summary>查看草稿的原始基线</summary><p style={{whiteSpace:'pre-wrap'}}>{base}</p></details>
