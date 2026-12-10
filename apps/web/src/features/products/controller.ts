@@ -128,6 +128,13 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     try {
       const data = await query.api.list(query.filters);
       if (currentRequest !== requestId.current) return;
+      // A concurrent edit can remove the last match on this page. Refetch the
+      // last valid page with the same search and sort, rather than hiding pagination.
+      const lastPage = Math.max(1, data.totalPages);
+      if (!data.items.length && (query.filters.page ?? 1) > lastPage) {
+        setFilters(current => current === query.filters ? { ...current, page: lastPage } : current);
+        return;
+      }
       setState(previous => ({ listedProductIds: data.items.map(row => row.id), phase: data.items.length === 0 ? 'empty' : 'success', data: { ...data, items: mergeProductRows(data.items, previous.data?.items ?? []) }, error: null }));
     } catch (error) {
       if (currentRequest !== requestId.current) return;

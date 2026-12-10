@@ -50,5 +50,22 @@ export async function batchSelectionScenario({ f,a,ac,old,send,run,click,fill,un
   assert.equal(await visibleCount(),0);assert.equal(await run(selector(batch)+'.disabled'),true);
   await pick('[data-testid=products-prev-page]');await until(async()=>(await titles()).length===20,'back to first page');
   assert.equal(await visibleCount(),0);
+  // An edit in another window can shrink the filtered catalog while viewing its last page.
+  await f.runtime.store.createProduct({adminId:a.id,accountId:ac.id,status:'draft',title:'分页商品20'});
+  await fill(search,'分页商品');
+  await until(async()=>(await titles()).length===20 && (await titles()).every(t=>t.startsWith('分页商品')),'first page of matching drafts');
+  await pick('[data-testid=products-next-page]');
+  await until(async()=>(await titles()).length===1,'last matching draft');
+  const [lastTitle]=await titles();
+  const result=await f.runtime.store.listProducts(a.id,{accountId:ac.id,keyword:lastTitle,pageSize:100});
+  const last=result.items.find(row=>row.title===lastTitle);
+  await pick('[aria-label="选择本页全部商品"]');
+  await f.runtime.store.updateProduct({adminId:a.id,productId:last.id,expectedConfigVersion:last.configVersion,patch:{title:'不再匹配'}});
+  await pick('[data-testid=refresh-products]');
+  await until(async()=>(await titles()).length===20 || await run('document.body.innerText.includes("暂无商品")'),'shrunk catalog refreshed');
+  assert.equal((await titles()).length,20,'last page disappeared but remaining matches are not an empty catalog');
+  assert.ok((await titles()).every(t=>t.startsWith('分页商品')));
+  assert.equal(await run(selector('[data-testid=products-prev-page]')+'.disabled'),true);
+  assert.equal(await visibleCount(),0);
   console.log('PASS sync/search race and page-scoped batch targeting verified in Chrome and PostgreSQL');
 }
