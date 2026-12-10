@@ -26,6 +26,9 @@ test('defaults to the remote Xianyu list order and keeps explicit time sorting',
 
   const byRemoteTime = await store.listProducts(admin.id, { accountId: account.id, sortBy: 'updatedAt', sortOrder: 'desc' });
   assert.deepEqual(byRemoteTime.items.map((item) => item.externalProductRef), ['ITEM-NEW', 'ITEM-OLD', 'ITEM-NO-REMOTE-TIME']);
+  const asc = await store.listProducts(admin.id, { accountId: account.id, sortBy: 'updatedAt', sortOrder: 'asc' });
+  assert.deepEqual(asc.items.map(item => item.externalProductRef), ['ITEM-OLD', 'ITEM-NEW', 'ITEM-NO-REMOTE-TIME']);
+
 });
 
 test('clears stale Xianyu list ranks before a fresh sync', async () => {

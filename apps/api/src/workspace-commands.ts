@@ -614,7 +614,7 @@ export class WorkspaceCommandOrchestrator {
     const normalizedRef = productRef.trim().toLocaleLowerCase();
     const normalizedCatalogRef = normalizeProductCatalogSearchText(productRef);
     const matched = listed.items.find((product) => product.title.trim().toLocaleLowerCase() === normalizedRef)
-      ?? listed.items.find((product) => normalizeProductCatalogSearchText(product.title) === normalizedCatalogRef)
+      ?? listed.items.find((product) => normalizedCatalogRef.length > 0 && normalizeProductCatalogSearchText(product.title) === normalizedCatalogRef)
       ?? listed.items.find((product) => product.id === productRef || product.externalProductRef === productRef)
       ?? (extractedTitle === productRef && listed.items.length === 1 ? listed.items[0] : undefined);
     if (!matched) throw new ServiceError(404, 'NOT_FOUND', `未找到商品 ${productRef}`);
@@ -626,8 +626,9 @@ export class WorkspaceCommandOrchestrator {
     if (typeof productService.list !== 'function') throw new ServiceError(501, 'WORKSPACE_PRODUCT_SEARCH_UNAVAILABLE', '商品搜索能力未接入');
     const direct = await productService.list(input.adminId, { accountId: input.accountId, keyword: query, page: 1, pageSize: 20, sortBy: 'updatedAt', sortOrder: 'desc' });
     if (direct.items.length > 0 || direct.total > 0) return direct;
-    const catalog = await productService.list(input.adminId, { accountId: input.accountId, page: 1, pageSize: 100, sortBy: 'updatedAt', sortOrder: 'desc' });
     const normalizedQuery = normalizeProductCatalogSearchText(query);
+    if (!normalizedQuery) return direct;
+    const catalog = await productService.list(input.adminId, { accountId: input.accountId, page: 1, pageSize: 100, sortBy: 'updatedAt', sortOrder: 'desc' });
     const items = catalog.items.filter((product) => [product.title, product.externalProductRef ?? '', product.description ?? ''].some((value) => normalizeProductCatalogSearchText(value).includes(normalizedQuery)));
     return { ...catalog, items, total: items.length, totalPages: Math.max(1, Math.ceil(items.length / Math.max(1, catalog.pageSize))) };
   }

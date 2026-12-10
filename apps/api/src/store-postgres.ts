@@ -26,6 +26,12 @@ import { DEFAULT_AUTO_REPLY_AGENT_CONFIG, millisecondsToSeconds } from './auto-r
 import type { PaymentEventJob } from './domain.js';
 
 type Row = Record<string, unknown>;
+// SQL parameters protect the query itself, but LIKE also interprets %, _ and
+// its escape character. A seller's search term is a literal substring.
+function productContainsPattern(value: string): string {
+  return '%' + value.replace(/[\\%_]/g, char => '\\' + char) + '%';
+}
+
 const PRODUCT_COUPON_BATCHES_SELECT = `(select coalesce(json_agg(json_build_object('id', cb.sequence_id, 'label', cb.label) order by binding.priority desc, binding.created_at, cb.sequence_id), '[]'::json) from coupons.coupon_bindings binding join coupons.coupon_batches cb on cb.id=binding.coupon_batch_id where binding.product_id=p.id and binding.status='active' and cb.status <> 'voided') as coupon_batches`;
 const AUTO_REPLY_PRODUCT_SELECT = `p.id,p.external_product_ref,p.title,
         coalesce(nullif(btrim(p.description), ''), nullif(btrim(p.attributes_json #>> '{xianyu,detail,summary,description}'), '')) as description,
@@ -532,19 +538,21 @@ export class PostgresStore implements Store {
     if (query.keyword) {
       const rawKeyword = query.keyword.trim().toLowerCase();
       const normalizedKeyword = normalizeProductCatalogSearchText(query.keyword);
-      params.push(`%${rawKeyword}%`);
-      const rawIndex = params.length;
-      params.push(`%${normalizedKeyword}%`);
-      const normalizedIndex = params.length;
-      const normalizedSql = `(regexp_replace(lower(coalesce(p.title,'')), '[[:space:][:punct:]，。、“”‘’！？：；（）【】《》·、]+', '', 'g') like $${normalizedIndex} or regexp_replace(lower(coalesce(p.external_product_ref,'')), '[[:space:][:punct:]，。、“”‘’！？：；（）【】《》·、]+', '', 'g') like $${normalizedIndex} or regexp_replace(lower(coalesce(p.description,'')), '[[:space:][:punct:]，。、“”‘’！？：；（）【】《》·、]+', '', 'g') like $${normalizedIndex})`;
-      conditions.push(`(lower(p.title) like $${rawIndex} or lower(coalesce(p.external_product_ref,'')) like $${rawIndex} or lower(coalesce(p.description,'')) like $${rawIndex} or ${normalizedSql})`);
+      const fields = ["p.title", "coalesce(p.external_product_ref,'')", "coalesce(p.description,'')"];
+      const rawIndex = params.push(productContainsPattern(rawKeyword));
+      const matches = fields.map(field => `lower(${field}) like $${rawIndex}`);
+      if (normalizedKeyword) {
+        const index = params.push(productContainsPattern(normalizedKeyword));
+        matches.push(...fields.map(field => `regexp_replace(lower(${field}), '[[:space:][:punct:]，。、“”‘’！？：；（）【】《》·、]+', '', 'g') like $${index}`));
+      }
+      conditions.push(`(${matches.join(' or ')})`);
     }
     const where = conditions.join(' AND ');
     const count = await this.pool.query(`select count(*)::int as count from products.products p where ${where}`, params);
     const total = Number(count.rows[0]?.count ?? 0);
     const sortBy = query.sortBy ?? 'xianyuOrder';
     const sortColumn = sortBy === 'title' ? 'p.title' : sortBy === 'priceMinor' ? 'p.price_minor' : sortBy === 'createdAt' ? 'p.created_at' : sortBy === 'xianyuOrder' ? 'p.xianyu_list_rank' : 'p.xianyu_updated_at';
-    const sortOrder = query.sortOrder === 'desc' ? 'DESC' : sortBy === 'xianyuOrder' ? 'ASC' : 'DESC';
+    const sortOrder = (query.sortOrder ?? (sortBy === 'xianyuOrder' ? 'asc' : 'desc')) === 'asc' ? 'ASC' : 'DESC';
     const sortNulls = sortBy === 'updatedAt' || sortBy === 'xianyuOrder' || !query.sortBy ? ' NULLS LAST' : '';
     const limitIndex = params.length + 1;
     const offsetIndex = params.length + 2;
@@ -591,7 +599,7 @@ export class PostgresStore implements Store {
       const termConditions: string[] = [];
       const scoreParts: string[] = [];
       for (const term of terms) {
-        params.push(`%${term}%`);
+        params.push(productContainsPattern(term));
         const placeholder = `$${params.length}`;
         termConditions.push(fieldSql(placeholder));
         scoreParts.push(`case when ${fieldSql(placeholder)} then 1 else 0 end`);

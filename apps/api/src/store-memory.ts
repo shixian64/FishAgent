@@ -471,23 +471,23 @@ export class MemoryStore implements Store {
       return true;
     });
     const sortBy = query.sortBy ?? 'xianyuOrder';
-    const sortOrder = query.sortOrder === 'desc' ? -1 : sortBy === 'xianyuOrder' ? 1 : -1;
+    const sortOrder = (query.sortOrder ?? (sortBy === 'xianyuOrder' ? 'asc' : 'desc')) === 'asc' ? 1 : -1;
     filtered.sort((left, right) => {
       if (sortBy === 'xianyuOrder') {
         if (left.xianyuListRank === undefined && right.xianyuListRank === undefined) return left.id.localeCompare(right.id);
         if (left.xianyuListRank === undefined) return 1;
         if (right.xianyuListRank === undefined) return -1;
-        return (left.xianyuListRank - right.xianyuListRank || left.id.localeCompare(right.id)) * sortOrder;
+        return (left.xianyuListRank - right.xianyuListRank) * sortOrder || left.id.localeCompare(right.id);
       }
       if (sortBy === 'updatedAt') {
-        if (!left.xianyuUpdatedAt && !right.xianyuUpdatedAt) return 0;
+        if (!left.xianyuUpdatedAt && !right.xianyuUpdatedAt) return left.id.localeCompare(right.id);
         if (!left.xianyuUpdatedAt) return 1;
         if (!right.xianyuUpdatedAt) return -1;
-        return (left.xianyuUpdatedAt < right.xianyuUpdatedAt ? -1 : left.xianyuUpdatedAt > right.xianyuUpdatedAt ? 1 : 0) * sortOrder;
+        return (left.xianyuUpdatedAt < right.xianyuUpdatedAt ? -1 : left.xianyuUpdatedAt > right.xianyuUpdatedAt ? 1 : 0) * sortOrder || left.id.localeCompare(right.id);
       }
       const leftValue = sortBy === 'title' ? left.title.toLowerCase() : sortBy === 'priceMinor' ? (left.priceMinor ?? 0) : left.createdAt;
       const rightValue = sortBy === 'title' ? right.title.toLowerCase() : sortBy === 'priceMinor' ? (right.priceMinor ?? 0) : right.createdAt;
-      return (leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0) * sortOrder;
+      return (leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0) * sortOrder || left.id.localeCompare(right.id);
     });
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
