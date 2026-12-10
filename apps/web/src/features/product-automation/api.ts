@@ -79,11 +79,21 @@ function reviewDelayMinutes(value: unknown, minuteKey: string, legacyHourKey: st
 
 export function toAutomationBatchWire(value: ProductAutomationBatchUpdate, expectedConfigVersions: Record<string, number> = {}): ProductAutomationBatchUpdateWire {
   const config: ProductAutomationUpdateWire = {};
-  const canonical = toAutomationConfigWire({ version: undefined, delivery: value.rules.delivery, reprice: value.rules.reprice, gift: value.rules.gift, review: value.rules.review });
-  if (value.apply.delivery) config.paidAutoDelivery = canonical.paidAutoDelivery;
-  if (value.apply.reprice) config.unpaidAutoReprice = canonical.unpaidAutoReprice;
-  if (value.apply.gift) config.reviewGift = canonical.reviewGift;
-  if (value.apply.review) config.reviewReminder = canonical.reviewReminder;
+  // Each product has its own baseline. Only transmit fields the operator supplied.
+  const { delivery, reprice, gift, review } = value.rules;
+  if (value.apply.delivery) config.paidAutoDelivery = { enabled: delivery.enabled,
+    ...(delivery.couponIds !== undefined && { couponBatchIds: delivery.couponIds }),
+    ...(delivery.autoConfirm !== undefined && { autoConfirm: delivery.autoConfirm }) };
+  if (value.apply.gift) config.reviewGift = { enabled: gift.enabled,
+    ...(gift.couponIds !== undefined && { couponBatchIds: gift.couponIds }) };
+  if (value.apply.reprice) config.unpaidAutoReprice = { enabled: reprice.enabled,
+    ...(reprice.targetPriceMinor !== undefined && { targetPriceMinor: reprice.targetPriceMinor }),
+    ...(reprice.repriceMessage !== undefined && { message: reprice.repriceMessage }) };
+  if (value.apply.review) config.reviewReminder = { enabled: review.enabled,
+    ...(review.reviewInitialMinutes !== undefined && { firstDelayMinutes: review.reviewInitialMinutes }),
+    ...(review.reviewRepeatMinutes !== undefined && { repeatIntervalMinutes: review.reviewRepeatMinutes }),
+    ...(review.reviewMaxCount !== undefined && { maxReminders: review.reviewMaxCount }),
+    ...(review.reviewMessage !== undefined && { message: review.reviewMessage }) };
   return { productIds: value.productIds, expectedConfigVersions, config };
 }
 

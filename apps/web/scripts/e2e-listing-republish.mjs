@@ -57,7 +57,37 @@ try {
   const btn=(name)=>'Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==='+JSON.stringify(name)+')';
   const click=async(name)=>{await until(()=>run('(()=>{const b='+btn(name)+';if(!b||b.disabled)return false;b.click();return true})()'),name)};
   const fill=async(selector,value)=>run('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
-  if(process.env.LISTING_MANUAL_E2E==='1'){
+  if(process.env.BATCH_REPRICE_E2E==='1'){
+    const second=await f.runtime.store.createProduct({adminId:a.id,accountId:ac.id,status:'published',externalProductRef:'11124',title:'第二件',priceMinor:5000});
+    const ids=[old.id,second.id];
+    for(const [i,id] of ids.entries()) await f.runtime.productAutomation.update({adminId:a.id,productId:id,expectedConfigVersion:1,
+      config:{unpaidAutoReprice:{enabled:false,targetPriceMinor:100+i,message:'保留文本'+i}},requestId:'seed-'+i,traceId:'seed'});
+    await send('Page.reload');await until(()=>run('document.body.innerText.includes("第二件")'),'seeded list');
+    const select=async selector=>until(()=>run('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');if(!el||el.disabled)return false;el.click();return true})()'),selector);
+    const save='[data-testid=save-batch-automation]', target='input[inputmode=decimal]';
+    async function openBatch(){
+      await select('[aria-label=选择全部商品]');await select('[data-testid=batch-automation]');
+      assert.equal(await run('document.querySelector('+JSON.stringify(save)+').disabled'),true);
+      await select('[aria-label=应用拍下未付款自动改价]');
+    }
+    const priceRule=async id=>(await f.runtime.store.getProductAutomation(a.id,id)).config.unpaidAutoReprice;
+    await openBatch();await select('[aria-label=拍下未付款自动改价未启用]');
+    for(const value of ['', '0','1.001','1e2','-1']){
+      await fill(target,value);
+      assert.equal(await run('document.querySelector('+JSON.stringify(save)+').disabled'),true);
+    }
+    await fill(target,'19.01');await select(save);
+    await until(()=>run("document.body.innerText.includes('已保存 2 件商品的自动化规则')"),'success');
+    for(const [i,id] of ids.entries()){
+      const rule=await priceRule(id);assert.equal(rule.enabled,true);assert.equal(rule.targetPriceMinor,1901);assert.equal(rule.message,'保留文本'+i);
+    }
+    await openBatch();await select(save);
+    await until(()=>run("!document.querySelector('[data-testid=batch-automation-dialog]')"),'second save');
+    for(const [i,id] of ids.entries()){
+      const rule=await priceRule(id);assert.equal(rule.enabled,false);assert.equal(rule.targetPriceMinor,1901);assert.equal(rule.message,'保留文本'+i);
+    }
+    assert.equal(writes+publishes,0);console.log('PASS Chrome/PostgreSQL: two products, explicit price, guarded invalid values, second batch preserves prices and distinct messages');
+  } else if(process.env.LISTING_MANUAL_E2E==='1'){
     const input='textarea[aria-label=修改稿]', changed='新的描述\n保留换行';
     const visible=text=>until(()=>run('document.body.innerText.includes('+JSON.stringify(text)+')'),text);
     await click('测试旧品');await click('编辑闲鱼描述');
