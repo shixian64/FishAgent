@@ -2,6 +2,7 @@ import type { ProductDraftInput, ProductDraftPatch, ProductPublishImageMeta } fr
 import { yuanToMinor } from './product-publish';
 
 export type ProductFormValues = {
+  sourceProductId?: string;
   accountId: string;
   title: string;
   description: string;
@@ -36,6 +37,7 @@ export function validateProductForm(values: ProductFormValues): ProductFormError
 function publishMeta(values: ProductFormValues) {
   if (values.priceYuan === undefined && values.originalPriceYuan === undefined && values.postageMode === undefined && values.postageYuan === undefined && values.location === undefined && values.publishImages === undefined) return undefined;
   return {
+    ...(values.sourceProductId ? {sourceProductId:values.sourceProductId} : {}),
     originalPriceMinor: yuanToMinor(values.originalPriceYuan),
     postageMode: values.postageMode ?? 'free',
     postageMinor: yuanToMinor(values.postageYuan),

@@ -15,6 +15,7 @@ export interface ListingDescriptionApi {
 }
 
 export interface ProductsApi {
+  reconcileRepublish?(id:string,itemId:string):Promise<{state:'completed';itemId:string}>;
   deletePreview?(product: ProductVM): Promise<{itemId:string;description:string|null}>;
   reconcileDeletion?(product: ProductVM, mode:'check'|'seller-confirmed-deleted', confirmItemId:string, confirmation?:string): Promise<{status:'online'|'archived';itemId:string}>;
   deleteListing?(product: ProductVM, confirmItemId: string, backupDescription: string, manualBackup: boolean): Promise<{status: 'deleted'; itemId: string}>;
@@ -46,6 +47,7 @@ export interface ProductKnowledgeBaseActionVM {
 }
 
 export interface ProductPublishRequest {
+  sourceProductId?: string;
   accountId: string;
   title: string;
   description: string;
@@ -99,6 +101,7 @@ interface ApiEnvelope<T> {
 }
 
 interface ProductPayload {
+  republishAttempt?: ProductVM['republishAttempt'];
   listingDeleteState?: ProductVM['listingDeleteState'];
   id: string;
   accountId: string;
@@ -239,6 +242,7 @@ function toProductVM(product: ProductPayload): ProductVM {
   return {
     id: product.id,
     accountId: product.accountId,
+    republishAttempt: product.republishAttempt,
     listingDeleteState: product.listingDeleteState,
     externalProductRef: product.externalProductRef,
     title: product.title,
@@ -416,6 +420,10 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
   const listingPath = (id: string) => '/api/v1/products/' + encodeURIComponent(id) + '/listing-description';
   const listingPost = async <T>(path: string, body?: unknown): Promise<T> => unwrapEnvelope(await requireTransportMethod(transport, 'post')<ApiEnvelope<T>>(path, body, {headers:{'Idempotency-Key':idempotencyKey('listing-description')}}));
   return {
+    async reconcileRepublish(id,itemId) {
+      return unwrapEnvelope(await requireTransportMethod(transport,'post')<ApiEnvelope<{state:'completed';itemId:string}>>(
+        '/api/v1/products/'+encodeURIComponent(id)+'/republish-check',{itemId},{headers:{'Idempotency-Key':idempotencyKey('republish-check')}}));
+    },
     deletePreview: product => listingPost('/api/v1/products/'+encodeURIComponent(product.id)+'/delete-listing/preview',
       {accountId:product.accountId,confirmItemId:product.externalProductRef,configVersion:product.configVersion}),
     reconcileDeletion: (product,mode,confirmItemId,confirmation) => listingPost('/api/v1/products/'+encodeURIComponent(product.id)+'/delete-listing/reconcile',
@@ -512,6 +520,7 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
     async publishProduct(input, options = {}) {
       const post = requireTransportMethod(transport, 'post');
       const form = new FormData();
+      if (input.sourceProductId) form.set('sourceProductId',input.sourceProductId);
       form.set('accountId', input.accountId);
       form.set('title', input.title);
       form.set('description', input.description);

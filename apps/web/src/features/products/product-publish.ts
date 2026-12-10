@@ -37,6 +37,7 @@ export type ProductPublishSpecOverride = ProductPublishSpecOption & {
 };
 
 export type ProductPublishFormValues = {
+  sourceProductId?: string;
   accountId: string;
   title: string;
   description: string;
@@ -103,6 +104,7 @@ export function publishMetaFromProduct(product?: ProductVM | null): ProductPubli
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const value = raw as Record<string, unknown>;
   return {
+    sourceProductId:typeof value.sourceProductId==='string' ? value.sourceProductId : undefined,
     originalPriceMinor: typeof value.originalPriceMinor === 'number' ? value.originalPriceMinor : undefined,
     postageMode: normalizePostageMode(value.postageMode),
     postageMinor: typeof value.postageMinor === 'number' ? value.postageMinor : undefined,
@@ -115,6 +117,7 @@ export function createInitialProductPublishValues(accountId?: string, product?: 
   const meta = publishMetaFromProduct(product);
   const category = inferProductCategory(product?.title ?? '', product?.description ?? '');
   return {
+    ...(product?.externalProductRef ? {sourceProductId:product.id} : meta.sourceProductId ? {sourceProductId:meta.sourceProductId} : {}),
     accountId: product?.accountId ?? accountId ?? '',
     title: product?.title ?? '',
     description: product?.description ?? '',

@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ProductMutationError, ProductVM } from '../types';
-import type { ProductPublishPreviewVM } from '../api';
+import type { ProductsApi, ProductPublishPreviewVM } from '../api';
 import { toDraftInput, toDraftPatch, type ProductFormErrors } from '../validation';
 import { createInitialProductPublishValues, inferProductCategory, serializeAttachments, shouldPreviewOfficialSpecifications, type ProductPublishFormValues } from '../product-publish';
 import { ProductPublishForm } from './ProductPublishForm';
 import { ProductFormStateBoundary } from './ProductFormStateBoundary';
 
-export function ProductDrawer({ mode, accountId, product, error, saving, onClose, onCreate, onUpdate, onPublish, previewProduct, optimizeDescription }: { mode: 'create' | 'edit'; accountId?: string; product?: ProductVM | null; error: ProductMutationError | null; saving: boolean; onClose: () => void; onCreate: (values: ReturnType<typeof toDraftInput>) => Promise<boolean>; onUpdate: (productId: string, patch: ReturnType<typeof toDraftPatch>, version: number) => Promise<boolean>; onPublish: (values: ProductPublishFormValues) => Promise<boolean>; previewProduct: (values: Pick<ProductPublishFormValues, 'accountId' | 'title' | 'description' | 'attachments'>) => Promise<ProductPublishPreviewVM>; optimizeDescription: (input: { title: string; description: string }) => Promise<string> }) {
+export function ProductDrawer({ mode, accountId, product, lookupSource, reconcileRepublish, error, saving, onClose, onCreate, onUpdate, onPublish, previewProduct, optimizeDescription }: { lookupSource?:ProductsApi['getDetail']; reconcileRepublish?:ProductsApi['reconcileRepublish']; mode: 'create' | 'edit'; accountId?: string; product?: ProductVM | null; error: ProductMutationError | null; saving: boolean; onClose: () => void; onCreate: (values: ReturnType<typeof toDraftInput>) => Promise<boolean>; onUpdate: (productId: string, patch: ReturnType<typeof toDraftPatch>, version: number) => Promise<boolean>; onPublish: (values: ProductPublishFormValues) => Promise<boolean>; previewProduct: (values: Pick<ProductPublishFormValues, 'accountId' | 'title' | 'description' | 'attachments'>) => Promise<ProductPublishPreviewVM>; optimizeDescription: (input: { title: string; description: string }) => Promise<string> }) {
   const initialValues = useMemo<ProductPublishFormValues>(() => createInitialProductPublishValues(accountId, product), [accountId, product]);
   const [values, setValues] = useState<ProductPublishFormValues>(initialValues);
   const [errors, setErrors] = useState<ProductFormErrors>({});
@@ -15,6 +15,32 @@ export function ProductDrawer({ mode, accountId, product, error, saving, onClose
   const [optimizing, setOptimizing] = useState(false);
   const [officialPreview, setOfficialPreview] = useState<ProductPublishPreviewVM | null>(null);
   const [previewState, setPreviewState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const sourceId = initialValues.sourceProductId;
+  const [guard,setGuard] = useState<'checking'|'ready'|'blocked'>(sourceId?'checking':'ready');
+  const [guardMessage,setGuardMessage] = useState('');
+  const [candidate,setCandidate] = useState('');
+  const [canCheck,setCanCheck] = useState(false);
+  const [checkEpoch,setCheckEpoch] = useState(0);
+  useEffect(()=>{
+    let active=true;
+    if (!sourceId) {setGuard('ready');return;}
+    setGuard('checking');setCanCheck(false);
+    const lookup=lookupSource ? lookupSource(sourceId) : Promise.reject(new Error());
+    void lookup.then(p=>{
+      if(!active)return;
+      if(p.accountId !== accountId) throw new Error();
+      setGuard(p.republishAttempt?'blocked':'ready');setCanCheck(p.republishAttempt?.state==='pending');
+      setGuardMessage(p.republishAttempt?.state==='completed'?'该原商品已重新发布，新商品编号：'+p.republishAttempt.itemId :
+        p.republishAttempt ? '重发结果待核对。请在闲鱼查看新商品编号后核对，不能重复发布。如果原商品关闭了自动回复，此账号新出现的商品会暂缓 AI 回复，已识别的旧商品不受影响。' : '');
+    }).catch(()=>{if(active){setGuard('blocked');setGuardMessage('无法读取原商品重发状态，已禁止提交。');}});
+    return ()=>{active=false};
+  },[sourceId,accountId,lookupSource,checkEpoch]);
+  async function checkReplacement() {
+    if (!sourceId || !reconcileRepublish || !canCheck) return;
+    setCanCheck(false);
+    try { await reconcileRepublish(sourceId,candidate.trim());setCheckEpoch(n=>n+1); }
+    catch(e){setGuardMessage(e instanceof Error?e.message:'核对失败，请人工检查');setCanCheck(true);}
+  }
   const previewRequestId = useRef(0);
   const publishLock = useRef(false);
 
@@ -85,13 +111,13 @@ export function ProductDrawer({ mode, accountId, product, error, saving, onClose
   }
 
   async function confirmPublish() {
-    if (publishLock.current) return;
+    if (guard!=='ready' || publishLock.current) return;
     publishLock.current = true;
     setConfirmationOpen(false);
     setQueueState('publishing');
     try {
       if (await onPublish(values)) onClose();
-      else setQueueState('draft');
+      else {setQueueState('draft');if(sourceId){setGuard('checking');setCheckEpoch(n=>n+1);}}
     } finally { publishLock.current = false; }
   }
 
@@ -108,7 +134,11 @@ export function ProductDrawer({ mode, accountId, product, error, saving, onClose
   return <div className="products-detail-backdrop product-publish-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><aside className="products-detail-panel product-publish-drawer" role="dialog" aria-modal="true" aria-label={mode === 'create' ? '发布商品' : '编辑商品'}>
     <header className="product-publish-header"><div><p className="eyebrow">商品发布 / Draft</p><h2>{mode === 'create' ? '发布商品' : '编辑商品'}</h2><p>{mode === 'create' && product ? '已复制商品资料。请重新选择原图、核对价格和运费后发布；会生成新链接，不继承旧商品的收藏或自动发货配置。' : '填写商品信息后，检查附件与物流并提交到当前闲鱼账号。'}</p></div><div className="product-publish-header-actions"><span className={`products-status products-status-${queueState === 'publishing' ? 'publishing' : 'draft'}`}>{queueState === 'publishing' ? '发布队列中' : '草稿 · 未发布'}</span><button className="icon-button" type="button" aria-label="关闭发布商品" onClick={onClose} disabled={saving}>×</button></div></header>
     <div className="product-publish-body"><ProductFormStateBoundary error={error}><ProductPublishForm values={values} errors={errors} disabled={saving} optimizing={optimizing} officialPreview={officialPreview} previewState={previewState} onSpecOverrideChange={(property, option) => setValues((previous) => ({ ...previous, specOverrides: [...(previous.specOverrides ?? []).filter((item) => item.propertyId !== property.propertyId), { ...option, propertyId: property.propertyId, propertyName: property.propertyName }] }))} onChange={update} onAttachmentsChange={(attachments) => setValues((previous) => ({ ...previous, attachments }))} onOptimize={() => { void optimizeDescriptionFromProvider(); }} /></ProductFormStateBoundary></div>
-    <footer className="product-publish-footer"><div className="product-publish-footer-hint"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6Z" /><path d="M12 8v4m0 3h.01" /></svg><span>发布后会立即同步到闲鱼，建议先检查图片、价格、描述与物流模式。</span></div><div className="product-publish-footer-actions"><button className="btn ghost" type="button" onClick={() => void saveDraft(true)} disabled={saving}>{saving ? '保存中…' : '保存草稿'}</button><button className="btn primary" type="button" onClick={() => { if (validate(true)) setConfirmationOpen(true); }} disabled={saving}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>发布到闲鱼</button></div></footer>
+    {sourceId && guard!=='ready' && <section role="status"><p>{guard==='checking'?'正在核对原商品状态…':guardMessage}</p>
+      {canCheck && reconcileRepublish && <><label>确认要关联的新闲鱼商品编号<input value={candidate} onChange={e=>setCandidate(e.target.value)}/></label>
+        <button type="button" disabled={!/^[1-9]\d*$/.test(candidate.trim())} onClick={()=>void checkReplacement()}>核对并关联新品</button></>}
+      {guard==='blocked' && <button type="button" onClick={()=>setCheckEpoch(n=>n+1)}>刷新状态</button>}</section>}
+    <footer className="product-publish-footer"><div className="product-publish-footer-hint"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6Z" /><path d="M12 8v4m0 3h.01" /></svg><span>发布后会立即同步到闲鱼，建议先检查图片、价格、描述与物流模式。</span></div><div className="product-publish-footer-actions"><button className="btn ghost" type="button" onClick={() => void saveDraft(true)} disabled={saving}>{saving ? '保存中…' : '保存草稿'}</button><button className="btn primary" type="button" onClick={() => { if (guard==='ready' && validate(true)) setConfirmationOpen(true); }} disabled={saving || guard!=='ready'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>发布到闲鱼</button></div></footer>
     {confirmationOpen && <div className="product-publish-confirmation"><h3>确认发布到闲鱼？</h3><p>将使用当前账号发布 1 个商品，价格 ¥{values.priceYuan || '0'}，库存按闲鱼官方逻辑处理，所在地 {values.location.trim() || '未设置'}。确认后会进入服务端发布队列。</p><div className="product-publish-confirmation-actions"><button className="btn ghost" type="button" onClick={() => setConfirmationOpen(false)}>返回修改</button><button className="btn warning" type="button" onClick={() => void confirmPublish()}>确认发布</button></div></div>}
   </aside></div>;
 }

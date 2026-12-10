@@ -118,7 +118,14 @@ export interface ListingDeleteTransition {
   change: { to: 'pending'; version: number; description?: string } | { to: 'deleted' | 'rejected' };
 }
 
+export interface RepublishAttempt {
+  token: string; state: 'pending' | 'completed'; startedAt: string;
+  title: string; description: string; priceMinor: number; categoryCode?: string; autoReplyEnabled: boolean; imageUrls: string[];
+  itemId?: string;
+}
+export interface RepublishKey { adminId:string; accountId:string; sourceId:string }
 export interface ProductRecord {
+  republishAttempt?: RepublishAttempt;
   listingDeleteState?: 'pending' | 'deleted';
   autoReplyEnabled: boolean;
   id: string;
@@ -1602,6 +1609,9 @@ export interface Store {
   createOrder(input: { adminId: string; order: Omit<OrderRecord, 'id' | 'createdAt' | 'updatedAt' | 'configVersion' | 'source'> & { id?: string; createdAt?: string; updatedAt?: string; configVersion?: number; source?: OrderSource } }): Promise<OrderRecord>;
   upsertExternalOrder(input: { adminId: string; accountId: string; item: XianyuOrderItem; syncedAt: string; accountName?: string }): Promise<OrderUpsertResult>;
   deleteExternalOrdersNotInSnapshot(input: { adminId: string; accountId: string; orderNos: readonly string[] }): Promise<number>;
+  claimRepublish(key: RepublishKey, expectedVersion: number, attempt: RepublishAttempt): Promise<boolean>;
+  finishRepublish(key: RepublishKey, token: string, itemId: string, attributes: Record<string, unknown>): Promise<ProductRecord | undefined>;
+  releaseRepublish(key: RepublishKey, token: string): Promise<boolean>;
   createProduct(input: {
     adminId: string;
     accountId: string;

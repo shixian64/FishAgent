@@ -199,6 +199,7 @@ export function useProductsController(options: { api?: ProductsApi; initialFilte
     setMutation({ phase: 'saving', error: null });
     try {
       const result = await productsApi.publishProduct({
+        sourceProductId:values.sourceProductId,
         accountId: values.accountId.trim(),
         title: values.title.trim(),
         description: values.description.trim(),

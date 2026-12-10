@@ -341,3 +341,4 @@
 | root-listing-delete | 删除旧商品、复制重发 | feat/product-reply-controls | work/fish-dev | Codex /root | 2026-12-10 +08:00 | READY_FOR_REVIEW | - | - | 复用用户指定的唯一开发分支与独立工作区；不删除线上测试商品。 |
 
 | root-del-recovery | listing delete reconcile/backup | review/delete-recovery | work/delete-recovery | Codex /root/del | 2026-12-10 +08:00 | READY_FOR_REVIEW | - | - | Verified PostgreSQL + Chrome with simulated unknown write, refresh, readback, retry and republish; no live seller writes. |
+| root-pub-review | publish recovery | tmp/review-pub | work/fix-pub | Codex /root/pub | 2026-12-10 +08:00 | READY_FOR_REVIEW | - | - | 重发防重与继承 |

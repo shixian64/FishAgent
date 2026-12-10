@@ -23,8 +23,8 @@ try {
   const a=await f.actor('listing@example.test'), ac=await f.runtime.store.createAccount({adminId:a.id,platform:'xianyu',sellerRef:'12345'});
   await f.runtime.store.updateAccount(a.id,ac.id,{status:'connected'});
   const old=await f.runtime.store.createProduct({adminId:a.id,accountId:ac.id,status:'published',externalProductRef:'11123',title:'测试旧品',description:'旧描述',priceMinor:990});
-  // A personal listing must remain silent after a delete-and-republish cycle.
-  await f.runtime.store.updateProduct({adminId:a.id, productId:old.id, expectedConfigVersion:old.configVersion, patch:{autoReplyEnabled:false}});
+  await f.runtime.store.updateProduct({adminId:a.id,productId:old.id,expectedConfigVersion:old.configVersion,patch:{autoReplyEnabled:false}});
+  const lost=process.env.REPUBLISH_E2E_LOST_ACK==='1';
   const x=f.runtime.xianyu; let writes=0,publishes=0;
   x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'11123',desc:'完整旧文',itemStatusStr:'在线'},sellerDO:{sellerId:'12345'}}}});
   x.uploadChatImage=async()=>({success:true,url:'https://fixture.invalid/example.png'});
@@ -33,6 +33,7 @@ try {
     if(api==='com.taobao.idle.item.delete'){assert.deepEqual(body,{itemId:'11123'});writes++;if (writes===1) throw Error('simulated connection loss without deletion');return {success:true,response:{data:{}}};}
     if(api==='mtop.taobao.idle.kgraph.property.recommend')return {success:true,response:{data:{categoryPredictResult:{catId:'1',channelCatId:'2',catName:'测试'}}}};
     assert.equal(api,'mtop.idle.pc.idleitem.publish');assert.equal(body.itemTextDTO.desc,'新版描述');publishes++;
+    if(lost)throw Error('fixture: write completed but receipt lost');
     return {success:true,response:{data:{itemId:'22234'}}};
   };
   process.env.VITE_API_PROXY_TARGET=f.origin;process.env.VITE_API_MODE='live';
@@ -68,8 +69,18 @@ try {
   await fill('textarea[aria-label=商品描述]','新版描述');
   await run('(()=>{const e=document.querySelector("input[type=file]");const dt=new DataTransfer();dt.items.add(new File(["fixture"],"photo.png",{type:"image/png"}));e.files=dt.files;e.dispatchEvent(new Event("change",{bubbles:true}));})()');
   await click('发布到闲鱼');await click('确认发布');
+  if(lost){
+    await until(()=>run('document.body.innerText.includes("核对并关联新品")'),'unknown guard');
+    assert.equal(await run(btn('发布到闲鱼')+'.disabled'),true);
+    await send('Page.reload');await click('测试旧品');await click('复制并修改后发布');
+    await until(()=>run('document.body.innerText.includes("核对并关联新品")'),'durable guard after refresh');
+    assert.equal(await run(btn('发布到闲鱼')+'.disabled'),true);
+    x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'22234'}}},summary:{seller:{sellerId:'12345'},title:'测试旧品',description:'新版描述',priceMinor:990,imageUrls:['https://fixture.invalid/example.png']}});
+    await fill('section[role=status] label input','22234');await click('核对并关联新品');
+    await until(()=>run('document.body.innerText.includes("新商品编号：22234")'),'reconciled notice');
+  }
   const active=await until(async()=>{const p=await f.runtime.store.listProducts(a.id,{accountId:ac.id,status:'published'});return p.items.find(i=>i.externalProductRef==='22234')},'new item persisted');
-  assert.equal(active.autoReplyEnabled,false,'republishing must preserve a disabled reply switch');
+  assert.equal(active.autoReplyEnabled,false);assert.equal((await f.runtime.store.getProduct(a.id,old.id)).republishAttempt.itemId,'22234');
   assert.equal(active.description,'新版描述');assert.equal((await f.runtime.store.getProduct(a.id,old.id)).status,'archived');
   assert.equal(writes,2);assert.equal(publishes,1);console.log('PASS Chrome -> API -> PostgreSQL: confirm/cancel, delete, reload, clone, edit, publish new ID (platform fixture)');
 } finally {

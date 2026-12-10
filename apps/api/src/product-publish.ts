@@ -1,4 +1,5 @@
-import type { ProductRecord } from './domain.js';
+import type { ProductRecord, RepublishAttempt, RepublishKey, Store } from './domain.js';
+import { createId } from './security.js';
 import { ServiceError, ProductService } from './services.js';
 import type { ModelClient } from './model-client.js';
 import { XianyuMtopClient, type MtopResult } from './xianyu-mtop.js';
@@ -31,6 +32,7 @@ export interface ProductPublishLocationInput {
 }
 
 export interface ProductPublishInput {
+  sourceProductId?: string;
   adminId: string;
   accountId: string;
   title: string;
@@ -114,6 +116,7 @@ export class ProductPublishService {
     private readonly products: ProductService,
     private readonly resolveModelClient: (adminId: string, accountId: string) => Promise<ModelClient | undefined>,
     private readonly audit: (input: { actorId: string; action: string; targetRef?: string; requestId: string; traceId: string; payload: unknown; accountId?: string }) => Promise<string>,
+    private readonly store?: Store,
   ) {}
 
   async preview(input: ProductPublishPreviewInput): Promise<ProductPublishPreviewResult> {
@@ -129,24 +132,50 @@ export class ProductPublishService {
 
   async publish(input: ProductPublishInput): Promise<ProductPublishResult> {
     validatePublishInput(input);
+    const source = input.sourceProductId !== undefined ? await this.products.get(input.adminId, input.sourceProductId) : undefined;
+    if (source && (source.accountId !== input.accountId || !/^[1-9]\d*$/.test(source.externalProductRef ?? '') ||
+      !(source.status === 'published' && !source.listingDeleteState || source.listingDeleteState === 'deleted')))
+      throw new ServiceError(409,'REPUBLISH_SOURCE_INVALID','原商品不可用于重发，请刷新核对');
+    if (source?.republishAttempt) throw republishBlocked(source.republishAttempt);
     const prepared = await this.prepareRecommendation(input);
     const { uploaded, steps, category } = prepared;
     const normalizedCategoryPayload = applySpecOverrides(prepared.recommendation, input.specOverrides, category);
 
-    const publishResponse = await this.xianyu.callApi(input.adminId, input.accountId, PRODUCT_PUBLISH_API, '1.0', buildPublishPayload(input, uploaded, normalizedCategoryPayload, category), {
+    const payload = buildPublishPayload(input, uploaded, normalizedCategoryPayload, category);
+    const key: RepublishKey | undefined = source && { adminId:input.adminId, accountId:input.accountId, sourceId:source.id };
+    const op: RepublishAttempt | undefined = source && {token:createId(),state:'pending',startedAt:new Date().toISOString(),
+      title:input.title.trim(), description:input.description.trim(),priceMinor:input.priceMinor,categoryCode:input.categoryCode ?? category.catId,
+      autoReplyEnabled:source.autoReplyEnabled !== false,imageUrls:uploaded.map(x=>x.url)};
+    if (key && source && op && !await this.store?.claimRepublish(key,source.configVersion,op))
+      throw new ServiceError(409,'REPUBLISH_CONFLICT','原商品或重发状态已变化，请重新打开详情');
+    const publishResponse = await this.xianyu.callApi(input.adminId, input.accountId, PRODUCT_PUBLISH_API, '1.0', payload, {
       spm_cnt: 'a21ybx.publish.0.0',
       spm_pre: 'a21ybx.home.sidebar.1.46413da6EPl7v5',
       log_id: '46413da6EPl7v5',
-    }, { singleAttempt: true });
+    }, { singleAttempt: true }).catch(error => { if (op) throw republishBlocked(op); throw error; });
+    if (key && op && !publishResponse.success) {
+      if (publishResponse.accountInvalid || publishResponse.errorCode==='MTOP_PERMISSION_DENIED' ||
+          (publishResponse.errorCode==='MTOP_BUSINESS_ERROR' && Array.isArray(publishResponse.response?.ret) && publishResponse.response.ret.some(v=>String(v).startsWith('FAIL_BIZ_')))) {
+        await this.store!.releaseRepublish(key,op.token);
+        throw externalPublishError(publishResponse,'闲鱼未接受重发');
+      }
+      throw republishBlocked(op);
+    }
     if (['MTOP_RETRY_EXHAUSTED', 'MTOP_INVALID_RESPONSE'].includes(publishResponse.errorCode ?? '')) throw new ServiceError(502, 'XIANYU_PUBLISH_UNKNOWN', '发布结果待核对，请先查看闲鱼在售列表，不要直接重复发布');
     if (!publishResponse.success) throw externalPublishError(publishResponse, '闲鱼商品发布失败');
     steps.push({ api: PRODUCT_PUBLISH_API, status: 'succeeded' });
-    const itemId = findStringDeep(publishResponse.response?.data, 'itemId', 'item_id', 'itemID', 'id') ?? findStringDeep(publishResponse.response, 'itemId', 'item_id', 'itemID');
+    // Do not treat an unrelated nested id as the new listing identity.
+    const data = publishResponse.response?.data as {itemId?:unknown; item_id?:unknown} | undefined;
+    const raw = data?.itemId ?? data?.item_id;
+    const itemId = op ? ((typeof raw==='string' || Number.isSafeInteger(raw)) && /^[1-9]\d*$/.test(String(raw)) && String(raw)!==source?.externalProductRef ? String(raw) : undefined) : findStringDeep(publishResponse.response?.data, 'itemId', 'item_id', 'itemID', 'id') ?? findStringDeep(publishResponse.response, 'itemId', 'item_id', 'itemID');
+    if (op && (!itemId || (publishResponse.response?.data as {success?:unknown} | undefined)?.success === false)) throw republishBlocked(op);
     if (!itemId) throw new ServiceError(502, 'XIANYU_PUBLISH_RESULT_MISSING', '闲鱼发布成功但未返回商品 ID');
 
     const itemUrl = `https://www.goofish.com/item?id=${encodeURIComponent(itemId)}`;
     const imageUrls = uploaded.map((item) => item.url);
-    const product = await this.products.create({
+    const publishAttributes = {publish:{originalPriceMinor:input.originalPriceMinor, postageMode:input.postageMode, postageMinor:input.postageMinor,
+      location:locationLabel(input.location),imageUrls,category,replaySteps:steps}};
+    const product = key && op ? await this.store!.finishRepublish(key,op.token,itemId,publishAttributes) : await this.products.create({
       adminId: input.adminId,
       accountId: input.accountId,
       externalProductRef: itemId,
@@ -155,22 +184,38 @@ export class ProductPublishService {
       categoryCode: input.categoryCode ?? category.catId,
       priceMinor: input.priceMinor,
       status: 'published',
-      attributesJson: {
-        publish: {
-          originalPriceMinor: input.originalPriceMinor,
-          postageMode: input.postageMode,
-          postageMinor: input.postageMinor,
-          location: locationLabel(input.location),
-          imageUrls,
-          category,
-          replaySteps: steps,
-        },
-      },
+      attributesJson: publishAttributes,
       requestId: input.requestId,
       traceId: input.traceId,
     });
+    if (!product) throw new ServiceError(409,'REPUBLISH_UNKNOWN','新品创建结果待核对，请勿重复发布');
     await this.audit({ actorId: input.adminId, action: 'product.published', targetRef: product.id, requestId: input.requestId, traceId: input.traceId, accountId: input.accountId, payload: { itemId, itemUrl, priceMinor: input.priceMinor, postageMode: input.postageMode, imageCount: imageUrls.length, replaySteps: steps } });
     return { product, itemId, itemUrl, category, postageMode: input.postageMode, imageUrls, replay: { source: 'reference-project', steps } };
+  }
+
+  // Read-only platform verification. Never resend a write or infer failure from a listing missing in a list.
+  async reconcile(adminId:string, sourceId:string, itemId:unknown) {
+    const source=await this.products.get(adminId,sourceId), op=source.republishAttempt;
+    if (!this.store || !op || typeof itemId!=='string' || !/^[1-9]\d*$/.test(itemId) || itemId===source.externalProductRef)
+      throw new ServiceError(409,'REPUBLISH_CHECK_INVALID','请输入本次新发布的闲鱼商品编号');
+    if (op.state==='completed') {
+      if (op.itemId===itemId) return {itemId,state:'completed'};
+      throw republishBlocked(op);
+    }
+    const account=await this.store.getAccount(adminId,source.accountId);
+    const seller=[account?.platformUserId,account?.sellerRef].find(s=>s && /^[1-9]\d*$/.test(s));
+    const detail=await this.xianyu.fetchItemDetail(adminId,source.accountId,itemId), summary=detail.summary;
+    const actual=detail.response?.data as {itemDO?:{itemId?:unknown}} | undefined;
+    const rawId=actual?.itemDO?.itemId;
+    const imagePath=(v:string)=>{try{return new URL(v).pathname;}catch{return '';}};
+    const pictures=new Set(summary?.imageUrls?.map(imagePath).filter(Boolean));
+    if (!detail.success || !seller || !summary || (typeof rawId!=='string' && !Number.isSafeInteger(rawId)) || String(rawId)!==itemId ||
+        summary.seller?.sellerId!==seller || summary.title!==op.title || summary.description!==op.description || summary.priceMinor!==op.priceMinor ||
+        !op.imageUrls.length || !op.imageUrls.every(url=>pictures.has(imagePath(url))))
+      throw new ServiceError(409,'REPUBLISH_NOT_VERIFIED','未能核实卖家、编号、文案、价格与本次上传的图片，保持待核对');
+    const p=await this.store.finishRepublish({adminId,accountId:source.accountId,sourceId},op.token,itemId,{publish:{imageUrls:op.imageUrls}});
+    if (!p) throw republishBlocked(op);
+    return {itemId,state:'completed'};
   }
 
   private async prepareRecommendation(input: ProductPublishInput | ProductPublishPreviewInput): Promise<{
@@ -219,6 +264,10 @@ export class ProductPublishService {
   }
 }
 
+function republishBlocked(op:RepublishAttempt) {
+  return op.state==='completed' ? new ServiceError(409,'REPUBLISH_COMPLETED','该商品已重发，新闲鱼编号：'+op.itemId) :
+    new ServiceError(409,'REPUBLISH_UNKNOWN','发布结果待核对。请打开原商品详情核对新编号，不要重复发布。');
+}
 function validatePublishInput(input: ProductPublishInput): void {
   if (!input.accountId.trim()) throw new ServiceError(422, 'VALIDATION_FAILED', 'accountId is required');
   if (!input.title.trim()) throw new ServiceError(422, 'VALIDATION_FAILED', '商品标题不能为空');

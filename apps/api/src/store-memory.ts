@@ -449,6 +449,13 @@ export class MemoryStore implements Store {
       if (product.id === ref || product.externalProductRef === ref ||
           (Array.isArray(attrs?.externalProductRefs) && attrs.externalProductRefs.includes(ref))) return false;
     }
+    const rows=[...this.products.values()].filter(p=>p.accountId===accountId);
+    const known=rows.filter(p=>{
+      const refs=(p.attributes.xianyu as {externalProductRefs?:unknown}|undefined)?.externalProductRefs;
+      return p.id===ref || p.externalProductRef===ref || (Array.isArray(refs) && refs.includes(ref));
+    });
+    for(const {republishAttempt:op} of rows) if(op?.state==='pending' && !op.autoReplyEnabled &&
+      !known.some(p=>p.createdAt<op.startedAt)) return false;
     return true;
   }
   async listProducts(adminId: string, query: ProductListQuery): Promise<ProductListResult> {
@@ -854,6 +861,35 @@ export class MemoryStore implements Store {
       deletedCount += 1;
     }
     return deletedCount;
+  }
+  async claimRepublish(key: import('./domain.js').RepublishKey, expectedVersion: number, attempt: import('./domain.js').RepublishAttempt) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return false;
+    const source = this.products.get(key.sourceId);
+    if (!source || source.accountId !== key.accountId || source.configVersion !== expectedVersion || source.republishAttempt) return false;
+    source.republishAttempt = {...attempt}; source.configVersion++; return true;
+  }
+  async releaseRepublish(key: import('./domain.js').RepublishKey, token: string) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return false;
+    const source = this.products.get(key.sourceId);
+    if (!source || source.accountId!==key.accountId || source.republishAttempt?.token!==token || source.republishAttempt.state!=='pending') return false;
+    delete source.republishAttempt; source.configVersion++; return true;
+  }
+  async finishRepublish(key: import('./domain.js').RepublishKey, token: string, itemId:string, attributes:Record<string,unknown>) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return;
+    const source = this.products.get(key.sourceId), op = source?.republishAttempt;
+    if (!source || source.accountId!==key.accountId || op?.token!==token || !op || source.externalProductRef===itemId) return;
+    const rows = [...this.products.values()].filter(p=>p.accountId===key.accountId);
+    const previous = rows.find(p=>p.externalProductRef===itemId);
+    if (op.state==='completed') return op.itemId===itemId && previous ? this.productDetail(previous) : undefined;
+    if (rows.some(p=>p.id!==source.id && p.republishAttempt?.itemId===itemId)) return;
+    const now = new Date().toISOString();
+    const p: ProductRecord = previous ?? { id:createId(), accountId:key.accountId, externalProductRef:itemId, title:op.title,
+      description:op.description, priceMinor:op.priceMinor, categoryCode:op.categoryCode, attributes, configVersion:0, status:'published',
+      source:'local', autoReplyEnabled:op.autoReplyEnabled, createdAt:now, updatedAt:now, skuCount:0,assetCount:0 };
+    if (p.listingDeleteState || p.status!=='published') return;
+    p.autoReplyEnabled = op.autoReplyEnabled; p.configVersion++; p.updatedAt=now;
+    this.products.set(p.id,p); source.republishAttempt = {...op,state:'completed',itemId}; source.configVersion++;
+    return this.productDetail(p);
   }
   async createProduct(input: { adminId: string; accountId: string; externalProductRef?: string; title: string; description?: string; categoryCode?: string; attributes?: Record<string, unknown>; defaultReplyTemplate?: string; knowledgeBase?: string; priceMinor?: number; status?: ProductStatus }): Promise<ProductRecord> {
     if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');

@@ -24,6 +24,7 @@ export interface ProductCouponVM {
 }
 
 export interface ProductVM {
+  republishAttempt?: {state:'pending'|'completed';itemId?:string};
   listingDeleteState?: 'pending' | 'deleted';
   id: string;
   accountId: string;
@@ -94,6 +95,7 @@ export interface ProductPublishImageMeta {
 }
 
 export interface ProductPublishMeta {
+  sourceProductId?: string;
   originalPriceMinor?: number;
   postageMode?: 'free' | 'distance' | 'fixed' | 'none' | 'seller' | 'buyer';
   postageMinor?: number;

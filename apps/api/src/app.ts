@@ -455,7 +455,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
     await store.recordAudit({ id: auditId, actorType: 'admin', actorId: input.actorId, action: input.action, targetRef: input.targetRef, requestId: input.requestId, traceId: input.traceId, payloadDigest: digestJson(input.payload), accountId: input.accountId, createdAt: new Date().toISOString() });
     return auditId;
   };
-  const productPublisher = new ProductPublishService(xianyu, products, resolveAccountModelClient, productAudit);
+  const productPublisher = new ProductPublishService(xianyu, products, resolveAccountModelClient, productAudit, store);
   const productKnowledgeBase = new ProductKnowledgeBaseService(store, products, resolveAccountModelClient, productAudit);
   const xianyuItemDetail = new XianyuItemDetailService(store, xianyu, objectStorage, async (input) => {
     const auditId = createId();
@@ -1699,11 +1699,15 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
       return success(ctx, saved);
     });
   }
+  const republishCheck = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/republish-check$/);
+  if (republishCheck && ctx.method==='POST') return mutation(runtime,ctx,authContext,undefined,async()=>success(ctx,
+    await runtime.productPublisher.reconcile(authContext.admin.id,decodeURIComponent(republishCheck[1]),ctx.body.itemId)));
   if (ctx.path === '/api/v1/products/publish' && ctx.method === 'POST') {
     const accountId = optionalString(ctx.body.accountId);
     return mutation(runtime, ctx, authContext, accountId, async () => {
       if (!accountId) throw new ServiceError(422, 'VALIDATION_FAILED', 'accountId is required');
       const published = await runtime.productPublisher.publish({
+        sourceProductId: optionalString(ctx.body.sourceProductId),
         adminId: authContext.admin.id,
         accountId,
         title: String(ctx.body.title ?? ''),
@@ -2272,15 +2276,15 @@ function parseExpectedProductVersion(ctx: RequestContext): number {
   return value;
 }
 
-type ProductView = Omit<ProductRecord, 'attributes'> & { attributesJson: Record<string, unknown> };
+type ProductView = Omit<ProductRecord, 'attributes'|'republishAttempt'> & { republishAttempt?:{state:'pending'|'completed';itemId?:string}; attributesJson: Record<string, unknown> };
 
 function toProductListView(result: ProductListResult): Omit<ProductListResult, 'items'> & { items: ProductView[] } {
   return { ...result, items: result.items.map(toProductView) };
 }
 
 function toProductView(product: ProductRecord): ProductView {
-  const { attributes, ...rest } = product;
-  return { ...rest, attributesJson: attributes };
+  const { attributes, republishAttempt: op, ...rest } = product;
+  return { ...rest, attributesJson: attributes, ...(op ? {republishAttempt:{state:op.state,itemId:op.itemId}} : {}) };
 }
 
 function readCookieValue(cookieHeader: string, name: string): string | undefined {

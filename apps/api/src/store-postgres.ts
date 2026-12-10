@@ -507,6 +507,14 @@ export class PostgresStore implements Store {
         select 1 from products.products p where p.account_id = scope.account_id and not p.auto_reply_enabled
           and (p.id::text = $3 or p.external_product_ref = $3
             or (p.attributes_json #> '{xianyu,externalProductRefs}') @> jsonb_build_array($3::text))
+      ) and not exists (
+        -- If the remote ID is not known yet, don't accidentally reply for the
+        -- replacement. Keep previously identified unrelated listings unaffected.
+        select 1 from products.products src where src.account_id=scope.account_id
+        and src.republish_attempt->>'state'='pending' and src.republish_attempt->>'autoReplyEnabled'='false'
+        and not exists (select 1 from products.products seen where seen.account_id=src.account_id
+          and seen.created_at < (src.republish_attempt->>'startedAt')::timestamptz
+          and (seen.id::text=$3 or seen.external_product_ref=$3 or (seen.attributes_json #> '{xianyu,externalProductRefs}') @> jsonb_build_array($3::text)))
       ) as enabled from auth.account_scopes scope join accounts.accounts a on a.id = scope.account_id
       where scope.admin_id = $1 and scope.account_id = $2 and scope.status = 'active'
         and (scope.expires_at is null or scope.expires_at > now()) and a.status <> 'disabled' limit 1`,
@@ -1221,6 +1229,42 @@ export class PostgresStore implements Store {
       [input.accountId, keepOrderNos],
     );
     return result.rowCount ?? 0;
+  }
+  async claimRepublish(key: import('./domain.js').RepublishKey, expectedVersion: number, attempt: import('./domain.js').RepublishAttempt) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return false;
+    const result=await this.pool.query(`update products.products set republish_attempt=jsonb_set($4::jsonb,'{startedAt}',to_jsonb(clock_timestamp())),config_version=config_version+1
+      where id=$1 and account_id=$2 and config_version=$3 and republish_attempt is null`,[key.sourceId,key.accountId,expectedVersion,JSON.stringify(attempt)]);
+    return result.rowCount===1;
+  }
+  async releaseRepublish(key: import('./domain.js').RepublishKey, token:string) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return false;
+    const result=await this.pool.query(`update products.products set republish_attempt=null,config_version=config_version+1
+      where id=$1 and account_id=$2 and republish_attempt->>'token'=$3 and republish_attempt->>'state'='pending'`,[key.sourceId,key.accountId,token]);
+    return result.rowCount===1;
+  }
+  async finishRepublish(key: import('./domain.js').RepublishKey, token:string, itemId:string, attributes:Record<string,unknown>) {
+    if (!await this.hasAccountScope(key.adminId,key.accountId)) return;
+    const db=await this.pool.connect();
+    try {
+      await db.query('begin');
+      const {rows:[source]}=await db.query(`select external_product_ref,republish_attempt from products.products where id=$1 and account_id=$2
+        and republish_attempt->>'token'=$3 for update`,[key.sourceId,key.accountId,token]);
+      const op=source?.republish_attempt as import('./domain.js').RepublishAttempt | undefined;
+      if (!op || source.external_product_ref===itemId || (op.state==='completed' && op.itemId!==itemId)) { await db.query('rollback'); return; }
+      if (op.state==='completed') {
+        const {rows:[old]}=await db.query('select * from products.products where account_id=$1 and external_product_ref=$2',[key.accountId,itemId]);
+        await db.query('commit'); return old ? this.toProduct(old) : undefined;
+      }
+      const {rows:[p]}=await db.query(`insert into products.products as p (id,account_id,external_product_ref,title,description,category_code,price_minor,attributes_json,status,source,auto_reply_enabled)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,'published','local',$9)
+        on conflict(account_id,external_product_ref) where external_product_ref is not null do update
+        set auto_reply_enabled=excluded.auto_reply_enabled,config_version=p.config_version+1,updated_at=now()
+        where p.status='published' and p.listing_delete_state is null returning *`,
+        [createId(),key.accountId,itemId,op.title,op.description,op.categoryCode ?? null,op.priceMinor,JSON.stringify(attributes),op.autoReplyEnabled]);
+      if (!p) { await db.query('rollback'); return; }
+      await db.query('update products.products set republish_attempt=$2::jsonb,config_version=config_version+1 where id=$1',[key.sourceId,JSON.stringify({...op,state:'completed',itemId})]);
+      await db.query('commit');return this.toProduct(p);
+    } catch(e){await db.query('rollback');throw e;} finally{db.release();}
   }
   async createProduct(input: { adminId: string; accountId: string; externalProductRef?: string; title: string; description?: string; categoryCode?: string; attributes?: Record<string, unknown>; defaultReplyTemplate?: string; knowledgeBase?: string; priceMinor?: number; status?: ProductStatus }): Promise<ProductRecord> {
     if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
@@ -2891,7 +2935,7 @@ export class PostgresStore implements Store {
   }
   private toProduct(row: Row): ProductRecord {
     const attributes = row.attributes_json && typeof row.attributes_json === 'object' && !Array.isArray(row.attributes_json) ? row.attributes_json as Record<string, unknown> : {};
-    return { id: String(row.id), accountId: String(row.account_id), externalProductRef: row.external_product_ref ? String(row.external_product_ref) : undefined, title: String(row.title), description: row.description ? String(row.description) : undefined, categoryCode: row.category_code ? String(row.category_code) : undefined, attributes: { ...attributes }, listingDeleteState: row.listing_delete_state === 'pending' || row.listing_delete_state === 'deleted' ? row.listing_delete_state : undefined, autoReplyEnabled: row.auto_reply_enabled === true, defaultReplyTemplate: row.default_reply_template ? String(row.default_reply_template) : undefined, knowledgeBase: row.knowledge_base ? String(row.knowledge_base) : undefined, configVersion: Number(row.config_version ?? 1), priceMinor: row.price_minor === null || row.price_minor === undefined ? undefined : Number(row.price_minor), status: row.status as ProductRecord['status'], source: (row.source ?? 'local') as ProductRecord['source'], lastSyncedAt: iso(row.last_synced_at), xianyuUpdatedAt: iso(row.xianyu_updated_at), xianyuListRank: row.xianyu_list_rank === null || row.xianyu_list_rank === undefined ? undefined : Number(row.xianyu_list_rank), sourcePayloadDigest: row.source_payload_digest ? String(row.source_payload_digest) : undefined, createdAt: new Date(String(row.created_at)).toISOString(), updatedAt: new Date(String(row.updated_at)).toISOString(), skuCount: Number(row.sku_count ?? 0), assetCount: Number(row.asset_count ?? 0), couponBatches: this.toProductCouponBatches(row.coupon_batches) };
+    return { republishAttempt: (row.republish_attempt || undefined) as ProductRecord['republishAttempt'], id: String(row.id), accountId: String(row.account_id), externalProductRef: row.external_product_ref ? String(row.external_product_ref) : undefined, title: String(row.title), description: row.description ? String(row.description) : undefined, categoryCode: row.category_code ? String(row.category_code) : undefined, attributes: { ...attributes }, listingDeleteState: row.listing_delete_state === 'pending' || row.listing_delete_state === 'deleted' ? row.listing_delete_state : undefined, autoReplyEnabled: row.auto_reply_enabled === true, defaultReplyTemplate: row.default_reply_template ? String(row.default_reply_template) : undefined, knowledgeBase: row.knowledge_base ? String(row.knowledge_base) : undefined, configVersion: Number(row.config_version ?? 1), priceMinor: row.price_minor === null || row.price_minor === undefined ? undefined : Number(row.price_minor), status: row.status as ProductRecord['status'], source: (row.source ?? 'local') as ProductRecord['source'], lastSyncedAt: iso(row.last_synced_at), xianyuUpdatedAt: iso(row.xianyu_updated_at), xianyuListRank: row.xianyu_list_rank === null || row.xianyu_list_rank === undefined ? undefined : Number(row.xianyu_list_rank), sourcePayloadDigest: row.source_payload_digest ? String(row.source_payload_digest) : undefined, createdAt: new Date(String(row.created_at)).toISOString(), updatedAt: new Date(String(row.updated_at)).toISOString(), skuCount: Number(row.sku_count ?? 0), assetCount: Number(row.asset_count ?? 0), couponBatches: this.toProductCouponBatches(row.coupon_batches) };
   }
   private toAutoReplyProduct(row: Row): AutoReplyProductContext {
     return {
