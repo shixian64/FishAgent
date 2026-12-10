@@ -1,4 +1,4 @@
-import { deleteListing } from './listing-delete.js';
+import { deleteListing, previewDeleteListing, reconcileDeleteListing } from './listing-delete.js';
 import { listingDescriptionProduct, readListingDescription, saveDescriptionDraft } from './listing-description.js';
 import { isRoutineAudit } from './record-retention-policy.js';
 import { VerificationRuntime, type VerificationRuntimeOptions } from './verification-runtime.js';
@@ -1646,10 +1646,10 @@ async function dispatch(runtime: AppRuntime, ctx: RequestContext, response: Serv
     return undefined;
   }
 
-  const deleteMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/delete-listing$/);
+  const deleteMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/delete-listing(?:\/(preview|reconcile))?$/);
   if (deleteMatch && ctx.method === 'POST') {
     const adminId = authContext.admin.id;
-    return mutation(runtime, ctx, authContext, undefined, async () => success(ctx, await deleteListing(runtime.store, runtime.xianyu,
+    return mutation(runtime, ctx, authContext, undefined, async () => success(ctx, await (deleteMatch[2] === 'preview' ? previewDeleteListing : deleteMatch[2] === 'reconcile' ? reconcileDeleteListing : deleteListing)(runtime.store, runtime.xianyu,
       { adminId, productId: decodeURIComponent(deleteMatch[1]), body: ctx.body, requestId: ctx.requestId, traceId: ctx.traceId })));
   }
   const descriptionMatch = ctx.path.match(/^\/api\/v1\/products\/([^/]+)\/listing-description(?:\/(read))?$/);

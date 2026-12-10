@@ -117,6 +117,7 @@ export class PostgresStore implements Store {
   private toInvite(row: Row): import('./domain.js').InviteRecord { const usedAt=iso(row.used_at); const disabledAt=iso(row.disabled_at); const deletedAt=iso(row.deleted_at); const expiresAt=dateIso(row.expires_at); const status=deletedAt?'deleted':usedAt?'used':disabledAt||row.revoked_at?'disabled':Date.parse(expiresAt)<=Date.now()?'expired':'active'; return { id:String(row.id), codeHash:row.code_hash?String(row.code_hash):undefined, codeCiphertext:row.code_ciphertext?String(row.code_ciphertext):undefined, codePrefix:String(row.code_prefix), createdBy:String(row.created_by), requestKey:String(row.request_key), expiresAt, usedAt, usedBy:row.used_by?String(row.used_by):undefined, usedByEmail:row.used_by_email?String(row.used_by_email):undefined, usedByDisplayName:row.used_by_display_name?String(row.used_by_display_name):undefined, disabledAt, deletedAt, revokedAt:iso(row.revoked_at), createdAt:dateIso(row.created_at), status, accessStatus:inviteAccessStatus({disabledAt,revokedAt:iso(row.revoked_at),deletedAt,expiresAt}) }; }
   private readonly accountLifecyclePool: Pool;
   private readonly outboundLockPool: Pool;
+  private readonly listingDeletePool: Pool;
   private readonly deliveryPlanPool: Pool;
   constructor(databaseUrl: string) {
     this.pool = new Pool({ connectionString: databaseUrl });
@@ -125,6 +126,8 @@ export class PostgresStore implements Store {
     this.accountLifecyclePool = new Pool({ connectionString: databaseUrl, max: 10 });
     this.accountLifecyclePool.on('error', () => undefined);
     this.outboundLockPool = new Pool({ connectionString: databaseUrl, max: 10 });
+    this.listingDeletePool = new Pool({ connectionString: databaseUrl, max: 3, connectionTimeoutMillis: 5000 });
+    this.listingDeletePool.on('error', () => undefined);
     this.deliveryPlanPool = new Pool({ connectionString: databaseUrl, max: 2 });
     // A database restart emits errors on idle clients. Keep the process alive
     // so subsequent pool queries can reconnect and the runtime can recover.
@@ -1227,6 +1230,24 @@ export class PostgresStore implements Store {
     if (!product) throw new Error('PRODUCT_CREATE_READBACK_FAILED');
     return product;
   }
+  async withListingDeleteLock<T>(productId: string, work: () => Promise<T>): Promise<T> {
+    // A dedicated connection avoids starving callbacks that use the ordinary pool.
+    const client = await this.listingDeletePool.connect();
+    let committed = false;
+    try {
+      await client.query('begin');
+      await client.query("set local lock_timeout='10s'");
+      await client.query('select pg_advisory_xact_lock(hashtextextended($1,0))', ['listing-delete:' + productId]);
+      const result = await work();
+      await client.query('commit');
+      committed = true;
+      return result;
+    } finally {
+      if (!committed) await client.query('rollback').catch(() => undefined);
+      client.release(!committed);
+    }
+  }
+
   async transitionListingDelete(input: import('./domain.js').ListingDeleteTransition): Promise<boolean> {
     const { adminId, accountId, productId, itemId, change } = input;
     const claim = change.to === 'pending';
@@ -2760,7 +2781,7 @@ export class PostgresStore implements Store {
     const result = await this.pool.query("update execution.outbox_jobs set status='pending',available_at=coalesce($3::timestamptz,now()),locked_at=null,lease_expires_at=null,lease_owner=null,updated_at=now() where scope=$1 and id=$2 and status in ('retryable','dead_lettered') returning *", [input.scope, input.id, input.availableAt ?? null]);
     return result.rows[0] ? this.toAutoReplyOutbox(result.rows[0]) : undefined;
   }
-  async close(): Promise<void> { await Promise.all([this.pool.end(), this.outboundLockPool.end(), this.deliveryPlanPool.end(), this.accountLifecyclePool.end()]); }
+  async close(): Promise<void> { await Promise.all([this.pool.end(), this.outboundLockPool.end(), this.deliveryPlanPool.end(), this.listingDeletePool.end(), this.accountLifecyclePool.end()]); }
 
   private async expireCouponReservations(client: PoolClient): Promise<number> {
     const result = await client.query(`with expired as (

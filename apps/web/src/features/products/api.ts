@@ -15,7 +15,9 @@ export interface ListingDescriptionApi {
 }
 
 export interface ProductsApi {
-  deleteListing?(product: ProductVM, confirmItemId: string): Promise<{status: 'deleted'; itemId: string}>;
+  deletePreview?(product: ProductVM): Promise<{itemId:string;description:string|null}>;
+  reconcileDeletion?(product: ProductVM, mode:'check'|'seller-confirmed-deleted', confirmItemId:string, confirmation?:string): Promise<{status:'online'|'archived';itemId:string}>;
+  deleteListing?(product: ProductVM, confirmItemId: string, backupDescription: string, manualBackup: boolean): Promise<{status: 'deleted'; itemId: string}>;
   listingDescription?: ListingDescriptionApi;
   list(filters?: ProductFilters): Promise<ProductsPageVM>;
   getDetail(productId: string): Promise<ProductVM>;
@@ -414,10 +416,14 @@ export function createProductsApi(transport: ProductsApiTransport): ProductsApi 
   const listingPath = (id: string) => '/api/v1/products/' + encodeURIComponent(id) + '/listing-description';
   const listingPost = async <T>(path: string, body?: unknown): Promise<T> => unwrapEnvelope(await requireTransportMethod(transport, 'post')<ApiEnvelope<T>>(path, body, {headers:{'Idempotency-Key':idempotencyKey('listing-description')}}));
   return {
-    async deleteListing(product, confirmItemId) {
+    deletePreview: product => listingPost('/api/v1/products/'+encodeURIComponent(product.id)+'/delete-listing/preview',
+      {accountId:product.accountId,confirmItemId:product.externalProductRef,configVersion:product.configVersion}),
+    reconcileDeletion: (product,mode,confirmItemId,confirmation) => listingPost('/api/v1/products/'+encodeURIComponent(product.id)+'/delete-listing/reconcile',
+      {accountId:product.accountId,confirmItemId,configVersion:product.configVersion,mode,confirmation}),
+    async deleteListing(product, confirmItemId, backupDescription, manualBackup) {
       return unwrapEnvelope(await requireTransportMethod(transport, 'post')<ApiEnvelope<{status:'deleted';itemId:string}>>(
         '/api/v1/products/' + encodeURIComponent(product.id) + '/delete-listing',
-        {accountId:product.accountId, configVersion:product.configVersion, confirmItemId},
+        {accountId:product.accountId, configVersion:product.configVersion, confirmItemId, backupDescription, manualBackup},
         {headers:{'Idempotency-Key':idempotencyKey('delete-listing')}}));
     },
     listingDescription: {

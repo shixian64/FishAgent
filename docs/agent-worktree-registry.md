@@ -339,3 +339,5 @@
 | `root-system-sender-20261122` | `xianyu-system-sender-auto-reply` | `codex/xianyu-system-sender-auto-reply` | `E:/OpenAI/Codex/home/worktrees/xianyu-system-sender-auto-reply/XianYuAgent` | Codex `/root` | `2026-11-22 +08:00` | `READY_FOR_MERGE` | - | - | 独立热配置文件池（无设置页面），README与AGENTS长期约定；用户报告闲小蜜1400系统通知触发AI；生产只读确认被标buyer/text且已生成AI回复。按可靠发送者身份补实时/历史分类、AI入口及旧outbox发送围栏；保留人工聊天及订单系统事件，不向生产发送测试消息。专项15+配置2、自动回复239、Web595、完整API/双端类型构建、真实Chrome/CDP/React/API/PG系统呈现及人工发送通过；独立初审发现并关闭连接等待热加空窗和已成功外发补账遗漏，最终独立复核PASS无P0-P2；精确排除本地策略码误降级，15+2专项、47边界与最后完整API/真实DOM链路复验通过。 |
 
 | root-listing-delete | 删除旧商品、复制重发 | feat/product-reply-controls | work/fish-dev | Codex /root | 2026-12-10 +08:00 | READY_FOR_REVIEW | - | - | 复用用户指定的唯一开发分支与独立工作区；不删除线上测试商品。 |
+
+| root-del-recovery | listing delete reconcile/backup | review/delete-recovery | work/delete-recovery | Codex /root/del | 2026-12-10 +08:00 | READY_FOR_REVIEW | - | - | Verified PostgreSQL + Chrome with simulated unknown write, refresh, readback, retry and republish; no live seller writes. |

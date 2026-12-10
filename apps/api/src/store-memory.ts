@@ -930,6 +930,9 @@ export class MemoryStore implements Store {
       if (product.accountId === accountId && product.source === 'xianyu') product.xianyuListRank = undefined;
     }
   }
+  withListingDeleteLock<T>(productId: string, work: () => Promise<T>): Promise<T> {
+    return this.withOutboundConversationLock('listing-delete', productId, work);
+  }
   async transitionListingDelete(input: import('./domain.js').ListingDeleteTransition): Promise<boolean> {
     if (!await this.hasAccountScope(input.adminId, input.accountId)) return false;
     const p = this.products.get(input.productId);

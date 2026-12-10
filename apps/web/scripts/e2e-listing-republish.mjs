@@ -26,11 +26,11 @@ try {
   // A personal listing must remain silent after a delete-and-republish cycle.
   await f.runtime.store.updateProduct({adminId:a.id, productId:old.id, expectedConfigVersion:old.configVersion, patch:{autoReplyEnabled:false}});
   const x=f.runtime.xianyu; let writes=0,publishes=0;
-  x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'11123',desc:'完整旧文'},sellerDO:{sellerId:'12345'}}}});
+  x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'11123',desc:'完整旧文',itemStatusStr:'在线'},sellerDO:{sellerId:'12345'}}}});
   x.uploadChatImage=async()=>({success:true,url:'https://fixture.invalid/example.png'});
   x.callApi=async(_admin,account,api,_v,body)=>{
     assert.equal(account,ac.id);
-    if(api==='com.taobao.idle.item.delete'){assert.deepEqual(body,{itemId:'11123'});writes++;return {success:true,response:{data:{}}};}
+    if(api==='com.taobao.idle.item.delete'){assert.deepEqual(body,{itemId:'11123'});writes++;if (writes===1) throw Error('simulated connection loss without deletion');return {success:true,response:{data:{}}};}
     if(api==='mtop.taobao.idle.kgraph.property.recommend')return {success:true,response:{data:{categoryPredictResult:{catId:'1',channelCatId:'2',catName:'测试'}}}};
     assert.equal(api,'mtop.idle.pc.idleitem.publish');assert.equal(body.itemTextDTO.desc,'新版描述');publishes++;
     return {success:true,response:{data:{itemId:'22234'}}};
@@ -55,9 +55,12 @@ try {
   const click=async(name)=>{await until(()=>run('Boolean('+btn(name)+' && !'+btn(name)+'.disabled)'),name);await run(btn(name)+'.click()')};
   const fill=async(selector,value)=>run('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
   await click('测试旧品');await click('从闲鱼删除…');
-  assert.equal(await run(btn('确认永久删除')+'.disabled'),true);await click('取消');assert.equal(writes,0);
+  await until(()=>run('document.querySelector("section textarea[readonly]")?.value==="完整旧文"'),'backup preview');assert.equal(await run(btn('确认永久删除')+'.disabled'),true);await click('取消');assert.equal(writes,0);
   await click('从闲鱼删除…');await fill('section label input:not([type])','11123');await click('确认永久删除');
-  await until(()=>run('document.body.innerText.includes("闲鱼已接受删除")'),'archive feedback');
+  await until(()=>run('Boolean('+btn('核对原商品是否仍在售')+')'),'unknown guarded');
+  assert.equal(writes,1);await send('Page.reload');await click('测试旧品');await click('核对原商品是否仍在售');
+  await click('从闲鱼删除…');await fill('section label input:not([type])','11123');await click('确认永久删除');
+  await until(()=>run('document.body.innerText.includes("旧商品已归档")'),'archive feedback');
   // A page reload proves both the tombstone and the reusable description are persisted.
   await send('Page.reload');await click('测试旧品');await click('复制并修改后发布');
   await until(()=>run('document.querySelector("textarea[aria-label=商品描述]")?.value==="完整旧文"'),'prefilled source');
@@ -68,7 +71,7 @@ try {
   const active=await until(async()=>{const p=await f.runtime.store.listProducts(a.id,{accountId:ac.id,status:'published'});return p.items.find(i=>i.externalProductRef==='22234')},'new item persisted');
   assert.equal(active.autoReplyEnabled,false,'republishing must preserve a disabled reply switch');
   assert.equal(active.description,'新版描述');assert.equal((await f.runtime.store.getProduct(a.id,old.id)).status,'archived');
-  assert.equal(writes,1);assert.equal(publishes,1);console.log('PASS Chrome -> API -> PostgreSQL: confirm/cancel, delete, reload, clone, edit, publish new ID (platform fixture)');
+  assert.equal(writes,2);assert.equal(publishes,1);console.log('PASS Chrome -> API -> PostgreSQL: confirm/cancel, delete, reload, clone, edit, publish new ID (platform fixture)');
 } finally {
   ws?.close();chrome?.kill();if(exited)await exited;await web?.close();await f.close();
   const resolved=await realpath(profile);if(path.dirname(resolved).toLowerCase()===(await realpath(tmpdir())).toLowerCase() && path.basename(resolved).startsWith('fish-republish-'))

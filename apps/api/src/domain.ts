@@ -1615,6 +1615,7 @@ export interface Store {
     priceMinor?: number;
     status?: ProductStatus;
   }): Promise<ProductRecord>;
+  withListingDeleteLock<T>(productId: string, work: () => Promise<T>): Promise<T>;
   transitionListingDelete(input: ListingDeleteTransition): Promise<boolean>;
   updateProduct(input: { adminId: string; productId: string; expectedConfigVersion: number; patch: ProductPatch }): Promise<ProductRecord | undefined>;
   upsertExternalProduct(input: { adminId: string; accountId: string; item: XianyuProductItem; syncedAt: string }): Promise<ProductUpsertResult>;
