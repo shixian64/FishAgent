@@ -886,7 +886,7 @@ export class MemoryStore implements Store {
     const p: ProductRecord = previous ?? { id:createId(), accountId:key.accountId, externalProductRef:itemId, title:op.title,
       description:op.description, priceMinor:op.priceMinor, categoryCode:op.categoryCode, attributes, configVersion:0, status:'published',
       source:'local', autoReplyEnabled:op.autoReplyEnabled, createdAt:now, updatedAt:now, skuCount:0,assetCount:0 };
-    if (p.listingDeleteState || p.status!=='published') return;
+    if (p.listingDeleteState || p.status!=='published' || previous && Date.parse(previous.createdAt)<Date.parse(op.startedAt)) return;
     p.autoReplyEnabled = op.autoReplyEnabled; p.configVersion++; p.updatedAt=now;
     this.products.set(p.id,p); source.republishAttempt = {...op,state:'completed',itemId}; source.configVersion++;
     return this.productDetail(p);

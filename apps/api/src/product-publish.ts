@@ -207,7 +207,7 @@ export class ProductPublishService {
     const detail=await this.xianyu.fetchItemDetail(adminId,source.accountId,itemId), summary=detail.summary;
     const actual=detail.response?.data as {itemDO?:{itemId?:unknown}} | undefined;
     const rawId=actual?.itemDO?.itemId;
-    const imagePath=(v:string)=>{try{return new URL(v).pathname;}catch{return '';}};
+    const imagePath=(v:string)=>{try{const u=new URL(v);return u.protocol==='https:' && !u.username && !u.password ? u.origin+u.pathname : '';}catch{return '';}};
     const pictures=new Set(summary?.imageUrls?.map(imagePath).filter(Boolean));
     if (!detail.success || !seller || !summary || (typeof rawId!=='string' && !Number.isSafeInteger(rawId)) || String(rawId)!==itemId ||
         summary.seller?.sellerId!==seller || summary.title!==op.title || summary.description!==op.description || summary.priceMinor!==op.priceMinor ||

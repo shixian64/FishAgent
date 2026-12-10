@@ -34,11 +34,15 @@ for (const kind of ['memory','postgres']) test('republish claim, ownership, reco
   const pendingResponse=(await read()).body.data.republishAttempt;
   assert.deepEqual(pendingResponse,{state:'pending'});
   let seller='777';const summary={seller:{sellerId:'501'},title:input.title,description:input.description,priceMinor:901,imageUrls:[image]};
-  x.fetchItemDetail=async()=>({success:true,response:{data:{itemDO:{itemId:'9999'}}},summary:{...summary,seller:{sellerId:seller}}});
+  let responseImage=image;
+  x.fetchItemDetail=async(_admin,_ac,itemId)=>({success:true,response:{data:{itemDO:{itemId}}},summary:{...summary,imageUrls:[responseImage],seller:{sellerId:seller}}});
   const confirm=(actor,id)=>f.request('/api/v1/products/'+source.id+'/republish-check',{...actor,key:crypto.randomUUID(),method:'POST',body:{itemId:id}});
   assert.equal((await confirm(peer,'9999')).status,404);
   assert.equal((await confirm(owner,'1234')).status,409);
   assert.equal((await confirm(owner,'9999')).status,409);seller='501';
+  // Same seller and identical content do not make a pre-existing listing the replacement.
+  assert.equal((await confirm(owner,'1235')).status,409);
+  responseImage='https://other.example/only-this-upload.jpg';assert.equal((await confirm(owner,'9999')).status,409);responseImage=image;
   assert.equal((await confirm(owner,'9999')).status,200);
   assert.equal((await confirm(owner,'9999')).status,200);
   assert.deepEqual((await read()).body.data.republishAttempt,{state:'completed',itemId:'9999'});

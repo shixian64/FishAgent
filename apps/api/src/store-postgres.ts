@@ -1259,8 +1259,8 @@ export class PostgresStore implements Store {
         values ($1,$2,$3,$4,$5,$6,$7,$8,'published','local',$9)
         on conflict(account_id,external_product_ref) where external_product_ref is not null do update
         set auto_reply_enabled=excluded.auto_reply_enabled,config_version=p.config_version+1,updated_at=now()
-        where p.status='published' and p.listing_delete_state is null returning *`,
-        [createId(),key.accountId,itemId,op.title,op.description,op.categoryCode ?? null,op.priceMinor,JSON.stringify(attributes),op.autoReplyEnabled]);
+        where p.status='published' and p.listing_delete_state is null and p.created_at >= $10::timestamptz returning *`,
+        [createId(),key.accountId,itemId,op.title,op.description,op.categoryCode ?? null,op.priceMinor,JSON.stringify(attributes),op.autoReplyEnabled,op.startedAt]);
       if (!p) { await db.query('rollback'); return; }
       await db.query('update products.products set republish_attempt=$2::jsonb,config_version=config_version+1 where id=$1',[key.sourceId,JSON.stringify({...op,state:'completed',itemId})]);
       await db.query('commit');return this.toProduct(p);
